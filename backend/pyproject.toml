@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pqdx"
+version = "0.1.0"
+description = "PQDX — Crypto-Agile Post-Quantum Secure Document Exchange and Verification Platform"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+pqdx-verify = "pqdx_verify.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["pqdx_core*", "app*", "pqdx_verify*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+markers = [
+    "pq: tests that require liboqs post-quantum algorithms",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "ASYNC", "C4", "SIM"]
+ignore = ["S101", "S105", "S106", "S107", "B008"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_ignores = true
+ignore_missing_imports = true
