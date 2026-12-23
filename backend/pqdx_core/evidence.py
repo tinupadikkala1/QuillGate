@@ -12,15 +12,15 @@ def _parse_iso(ts: str) -> datetime:
 
 
 def snapshot_hash_hex(snapshot: dict[str, Any]) -> str:
-    return sha256(canonical_json(snapshot)).hexdigest()
+    return sha256(canonical_json(snapshot)).hex()
 
 
 def evidence_hash_hex(record: dict[str, Any]) -> str:
-    return sha256(canonical_json(record)).hexdigest()
+    return sha256(canonical_json(record)).hex()
 
 
 def seal_hash_hex(seal_body: dict[str, Any]) -> str:
-    return sha256(canonical_json(seal_body)).hexdigest()
+    return sha256(canonical_json(seal_body)).hex()
 
 
 def validate_chain(

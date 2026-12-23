@@ -15,6 +15,9 @@ import {
   BookOpen,
   LogIn,
   LogOut,
+  Inbox,
+  Send,
+  FilePlus2,
 } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
 
@@ -27,6 +30,9 @@ interface NavItem {
 
 const MAIN_NAV: NavItem[] = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
+  { to: '/documents/new', label: 'New Document', icon: FilePlus2, badge: 'C5' },
+  { to: '/inbox', label: 'Inbox', icon: Inbox },
+  { to: '/outbox', label: 'Outbox', icon: Send },
   { to: '/keys', label: 'Keys & Directory', icon: KeyRound, badge: 'C3' },
   { to: '/admin/institutions', label: 'Institutions', icon: Building2, badge: 'C1' },
   { to: '/advanced/modes', label: 'Protection Modes', icon: Sliders, badge: 'E1' },

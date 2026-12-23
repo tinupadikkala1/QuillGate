@@ -6,6 +6,9 @@ import { Dashboard } from './pages/Dashboard';
 import { LoginPage } from './pages/LoginPage';
 import { KeysPage } from './pages/KeysPage';
 import { InstitutionsPage } from './pages/InstitutionsPage';
+import { NewDocumentPage } from './pages/NewDocumentPage';
+import { DocumentsPage } from './pages/DocumentsPage';
+import { DocumentDetailPage } from './pages/DocumentDetailPage';
 import { ProtectionModes } from './pages/ProtectionModes';
 import { RiskLab } from './pages/RiskLab';
 import { AssuranceLab } from './pages/AssuranceLab';
@@ -57,6 +60,10 @@ export function App() {
             <Routes>
               <Route path="/" element={<Dashboard />} />
               <Route path="/login" element={<LoginPage />} />
+              <Route path="/documents/new" element={<NewDocumentPage />} />
+              <Route path="/inbox" element={<DocumentsPage box="inbox" />} />
+              <Route path="/outbox" element={<DocumentsPage box="outbox" />} />
+              <Route path="/documents/:id" element={<DocumentDetailPage />} />
               <Route path="/keys" element={<KeysPage />} />
               <Route path="/admin/institutions" element={<InstitutionsPage />} />
               <Route path="/advanced/modes" element={<ProtectionModes />} />

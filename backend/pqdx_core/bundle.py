@@ -430,7 +430,7 @@ def verify_offline_bundle(
     if file_bytes is None:
         checks.append(CheckResult("OFF-09", "document_hash", "skipped", "Supply --file to check the contents."))
     else:
-        ok = sha256(file_bytes).hexdigest() == manifest["sha256_hex"] and len(file_bytes) == int(manifest["size_bytes"])
+        ok = sha256(file_bytes).hex() == manifest["sha256_hex"] and len(file_bytes) == int(manifest["size_bytes"])
         checks.append(
             CheckResult(
                 "OFF-09",
@@ -461,7 +461,7 @@ def verify_offline_bundle(
                     archive_pks[p["key_id"]] = (b64u_decode(p["public_key_b64u"]), ke["valid_from"], ke["valid_until"])
         st, _ = validate_chain(
             registry=registry,
-            manifest_hash_hex=sha256(m_bytes).hexdigest(),
+            manifest_hash_hex=sha256(m_bytes).hex(),
             sent_at=sent_at,
             evidence_wrapper=evidence["record"],
             evidence_signature_b64u=evidence["signature_b64u"],

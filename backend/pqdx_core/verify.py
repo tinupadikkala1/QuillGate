@@ -94,6 +94,7 @@ class VerifyContext:
     recipient_kem_secrets: list[bytes]
     # Recipient KEM public keys in wrap component order
     recipient_kem_public_keys: list[bytes]
+    admin_algorithm: str = "ML-DSA-65"
     # Optional transparency monitor result {"status": "pass"|"fail"|"warn"|"not_applicable", "detail": str}
     tlog_result: dict[str, str] = field(
         default_factory=lambda: {"status": "not_applicable", "detail": "Transparency check skipped."}
@@ -126,6 +127,7 @@ def _check_key_trusted(
     at_iso: str,
     *,
     expected_owner_user_id: str | None = None,
+    admin_algorithm: str = "ML-DSA-65",
 ) -> tuple[str, str]:
     """Return ('pass'|'warn'|'fail', detail) for a single directory key entry."""
     if key_entry is None:
@@ -151,7 +153,7 @@ def _check_key_trusted(
         return "fail", "Missing signed directory entry."
     dir_ok = verify_single(
         registry,
-        "ML-DSA-65",
+        admin_algorithm,
         admin_pk,
         dir_sig,
         b"key-entry/v2",
@@ -315,6 +317,7 @@ def verify_package(registry: AlgorithmRegistry, ctx: VerifyContext) -> VerifyRep
                 sender_id,
                 ctx.admin_public_key,
                 ctx.sent_at,
+                admin_algorithm=ctx.admin_algorithm,
             )
             details.append(det)
             if st == "fail":
@@ -546,7 +549,7 @@ def verify_package(registry: AlgorithmRegistry, ctx: VerifyContext) -> VerifyRep
     if not decrypt_ok or plaintext is None:
         checks.append(CheckResult("CHK-10", CHECK_NAMES["CHK-10"], "skipped", "Skipped because decryption failed."))
     else:
-        actual_hash = sha256(plaintext).hexdigest()
+        actual_hash = sha256(plaintext).hex()
         if actual_hash == manifest["sha256_hex"] and len(plaintext) == int(manifest["size_bytes"]):
             checks.append(CheckResult("CHK-10", CHECK_NAMES["CHK-10"], "pass", "Plaintext SHA-256 and size match manifest."))
         else:
