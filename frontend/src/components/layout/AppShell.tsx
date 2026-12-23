@@ -1,0 +1,146 @@
+import { useState, type ReactNode } from 'react';
+import { NavLink } from 'react-router-dom';
+import {
+  LayoutDashboard,
+  ShieldCheck,
+  Sliders,
+  Gauge,
+  FlaskConical,
+  KeyRound,
+  Bell,
+  Lock,
+  PanelLeftClose,
+  PanelLeftOpen,
+  FileCheck2,
+  BookOpen,
+} from 'lucide-react';
+
+interface NavItem {
+  to: string;
+  label: string;
+  icon: typeof LayoutDashboard;
+  badge?: string;
+}
+
+const MAIN_NAV: NavItem[] = [
+  { to: '/', label: 'Dashboard', icon: LayoutDashboard },
+  { to: '/advanced/modes', label: 'Protection Modes', icon: Sliders, badge: 'E1' },
+  { to: '/advanced/risk', label: 'Risk & Mosca Lab', icon: Gauge, badge: 'A10' },
+  { to: '/advanced/assurance', label: 'Assurance Lab', icon: FlaskConical, badge: 'A11' },
+  { to: '/verify', label: 'Offline Verifier', icon: FileCheck2, badge: 'E3' },
+  { to: '/glossary', label: 'Crypto Glossary', icon: BookOpen },
+];
+
+export function AppShell({ children }: { children: ReactNode }) {
+  const [collapsed, setCollapsed] = useState(false);
+
+  return (
+    <div className="flex min-h-screen bg-slate-50 text-slate-900">
+      <aside
+        className={`flex flex-col border-r border-slate-800 bg-slate-950 text-slate-200 transition-all duration-200 ${
+          collapsed ? 'w-16' : 'w-64'
+        }`}
+      >
+        <div className="flex h-16 items-center justify-between border-b border-slate-800 px-4">
+          {!collapsed && (
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-sm">
+                <ShieldCheck className="h-5 w-5" />
+              </div>
+              <div className="leading-tight">
+                <div className="text-sm font-bold tracking-tight text-white">QuillGate</div>
+                <div className="text-[11px] font-medium text-indigo-300">PQDX v1.1.0</div>
+              </div>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setCollapsed((v) => !v)}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+          >
+            {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+          </button>
+        </div>
+
+        <nav className="flex-1 space-y-1 p-3" aria-label="Primary navigation">
+          {!collapsed && (
+            <div className="px-2 pb-1.5 pt-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              Platform Workbench
+            </div>
+          )}
+          {MAIN_NAV.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.to === '/'}
+                className={({ isActive }) =>
+                  `flex items-center justify-between rounded-lg px-2.5 py-2 text-sm font-medium transition ${
+                    isActive
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+                  }`
+                }
+              >
+                <span className="flex items-center gap-2.5 truncate">
+                  <Icon className="h-4 w-4 shrink-0" />
+                  {!collapsed && <span className="truncate">{item.label}</span>}
+                </span>
+                {!collapsed && item.badge && (
+                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-200">
+                    {item.badge}
+                  </span>
+                )}
+              </NavLink>
+            );
+          })}
+        </nav>
+
+        {!collapsed && (
+          <div className="m-3 rounded-lg border border-slate-800 bg-slate-900/70 p-3 text-xs text-slate-400">
+            <div className="flex items-center gap-1.5 font-semibold text-slate-200">
+              <Lock className="h-3.5 w-3.5 text-emerald-400" />
+              Research Prototype
+            </div>
+            <p className="mt-1 leading-relaxed">
+              Post-quantum via <span className="font-mono text-slate-200">liboqs 0.16</span>. Not independently certified.
+            </p>
+          </div>
+        )}
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-16 items-center justify-between border-b border-slate-200 bg-white px-6 shadow-sm">
+          <div className="flex items-center gap-3">
+            <span className="text-sm font-semibold text-slate-800">
+              Crypto-Agile Post-Quantum Document Exchange
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
+              Policy v1 · LATTICE
+            </span>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <span
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700"
+              title="Unlocked private keys in server KeyVault"
+            >
+              <KeyRound className="h-3.5 w-3.5 text-emerald-600" />
+              Vault Ready
+            </span>
+            <span
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700"
+              title="Alerts"
+            >
+              <Bell className="h-3.5 w-3.5 text-slate-500" />
+              0 Alerts
+            </span>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-7xl flex-1 p-6">{children}</main>
+      </div>
+    </div>
+  );
+}
