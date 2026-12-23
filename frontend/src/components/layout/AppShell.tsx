@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { NavLink } from 'react-router-dom';
+import { Link, NavLink } from 'react-router-dom';
 import {
   LayoutDashboard,
   ShieldCheck,
@@ -7,13 +7,16 @@ import {
   Gauge,
   FlaskConical,
   KeyRound,
-  Bell,
+  Building2,
   Lock,
   PanelLeftClose,
   PanelLeftOpen,
   FileCheck2,
   BookOpen,
+  LogIn,
+  LogOut,
 } from 'lucide-react';
+import { useAuth } from '../../auth/AuthContext';
 
 interface NavItem {
   to: string;
@@ -24,6 +27,8 @@ interface NavItem {
 
 const MAIN_NAV: NavItem[] = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
+  { to: '/keys', label: 'Keys & Directory', icon: KeyRound, badge: 'C3' },
+  { to: '/admin/institutions', label: 'Institutions', icon: Building2, badge: 'C1' },
   { to: '/advanced/modes', label: 'Protection Modes', icon: Sliders, badge: 'E1' },
   { to: '/advanced/risk', label: 'Risk & Mosca Lab', icon: Gauge, badge: 'A10' },
   { to: '/advanced/assurance', label: 'Assurance Lab', icon: FlaskConical, badge: 'A11' },
@@ -33,6 +38,7 @@ const MAIN_NAV: NavItem[] = [
 
 export function AppShell({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
+  const { user, logout } = useAuth();
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
@@ -117,25 +123,37 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span className="text-sm font-semibold text-slate-800">
               Crypto-Agile Post-Quantum Document Exchange
             </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
+            <span className="hidden items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700 sm:inline-flex">
               Policy v1 · LATTICE
             </span>
           </div>
           <div className="flex items-center gap-2.5">
-            <span
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700"
-              title="Unlocked private keys in server KeyVault"
-            >
-              <KeyRound className="h-3.5 w-3.5 text-emerald-600" />
-              Vault Ready
-            </span>
-            <span
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700"
-              title="Alerts"
-            >
-              <Bell className="h-3.5 w-3.5 text-slate-500" />
-              0 Alerts
-            </span>
+            {user ? (
+              <>
+                <div className="hidden text-right sm:block">
+                  <div className="text-xs font-semibold text-slate-800">{user.display_name}</div>
+                  <div className="text-[11px] text-slate-500">
+                    {user.institution.name} · <span className="font-mono">{user.role}</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void logout()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Sign out
+                </button>
+              </>
+            ) : (
+              <Link
+                to="/login"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                Sign in
+              </Link>
+            )}
           </div>
         </header>
 

@@ -1,7 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { AuthProvider } from './auth/AuthContext';
 import { AppShell } from './components/layout/AppShell';
 import { Dashboard } from './pages/Dashboard';
+import { LoginPage } from './pages/LoginPage';
+import { KeysPage } from './pages/KeysPage';
+import { InstitutionsPage } from './pages/InstitutionsPage';
 import { ProtectionModes } from './pages/ProtectionModes';
 import { RiskLab } from './pages/RiskLab';
 import { AssuranceLab } from './pages/AssuranceLab';
@@ -47,18 +51,23 @@ function GlossaryPage() {
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <AppShell>
-          <Routes>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/advanced/modes" element={<ProtectionModes />} />
-            <Route path="/advanced/risk" element={<RiskLab />} />
-            <Route path="/advanced/assurance" element={<AssuranceLab />} />
-            <Route path="/verify" element={<OfflineVerifierStub />} />
-            <Route path="/glossary" element={<GlossaryPage />} />
-          </Routes>
-        </AppShell>
-      </BrowserRouter>
+      <AuthProvider>
+        <BrowserRouter>
+          <AppShell>
+            <Routes>
+              <Route path="/" element={<Dashboard />} />
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/keys" element={<KeysPage />} />
+              <Route path="/admin/institutions" element={<InstitutionsPage />} />
+              <Route path="/advanced/modes" element={<ProtectionModes />} />
+              <Route path="/advanced/risk" element={<RiskLab />} />
+              <Route path="/advanced/assurance" element={<AssuranceLab />} />
+              <Route path="/verify" element={<OfflineVerifierStub />} />
+              <Route path="/glossary" element={<GlossaryPage />} />
+            </Routes>
+          </AppShell>
+        </BrowserRouter>
+      </AuthProvider>
     </QueryClientProvider>
   );
 }

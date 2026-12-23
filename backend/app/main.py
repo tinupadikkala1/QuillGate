@@ -61,15 +61,49 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
         app.state.audit = audit
         app.state.limiter = limiter
 
-        # Check latest policy & audit tail
+        # Unlock platform keys into memory (never expire)
+        from .routers import auth as auth_router
+        from .routers import institutions as institutions_router
+        from .routers import keys as keys_router
+        from .routers import users as users_router
+        from .services.key_service import PLATFORM_INST_ID
+
+        plat_keys = await db.fetch_all(
+            "SELECT id, key_file_path FROM keys WHERE institution_id = ? AND status = 'active'",
+            (PLATFORM_INST_ID,),
+        )
+        for pk_row in plat_keys:
+            try:
+                vault.unlock_file(
+                    scope="platform",
+                    key_id=pk_row["id"],
+                    rel_path=pk_row["key_file_path"],
+                    passphrase=cfg.platform_key_passphrase,
+                    expires=False,
+                )
+            except Exception:
+                pass
+
+        # Avoid unused import warnings
+        _ = (auth_router, institutions_router, keys_router, users_router)
+
         app.state.startup_time = utc_now_iso()
         try:
             yield
         finally:
             await db.close()
 
+    from .routers import auth as auth_router
+    from .routers import institutions as institutions_router
+    from .routers import keys as keys_router
+    from .routers import users as users_router
+
     app = FastAPI(title="PQDX / QuillGate API", version=APP_VERSION, lifespan=lifespan)
     app.add_exception_handler(ApiError, api_error_handler)  # type: ignore[arg-type]
+    app.include_router(auth_router.router)
+    app.include_router(institutions_router.router)
+    app.include_router(users_router.router)
+    app.include_router(keys_router.router)
 
     app.add_middleware(
         CORSMiddleware,
