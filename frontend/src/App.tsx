@@ -12,6 +12,9 @@ import { DocumentDetailPage } from './pages/DocumentDetailPage';
 import { ProtectionModes } from './pages/ProtectionModes';
 import { RiskLab } from './pages/RiskLab';
 import { AssuranceLab } from './pages/AssuranceLab';
+import { AuditLogPage } from './pages/AuditLogPage';
+import { AuditSealsPage } from './pages/AuditSealsPage';
+import { SystemInfoPage } from './pages/SystemInfoPage';
 import { GLOSSARY } from './lib/glossary';
 
 const queryClient = new QueryClient();
@@ -65,7 +68,10 @@ export function App() {
               <Route path="/outbox" element={<DocumentsPage box="outbox" />} />
               <Route path="/documents/:id" element={<DocumentDetailPage />} />
               <Route path="/keys" element={<KeysPage />} />
+              <Route path="/audit" element={<AuditLogPage />} />
+              <Route path="/advanced/audit-seals" element={<AuditSealsPage />} />
               <Route path="/admin/institutions" element={<InstitutionsPage />} />
+              <Route path="/admin/system" element={<SystemInfoPage />} />
               <Route path="/advanced/modes" element={<ProtectionModes />} />
               <Route path="/advanced/risk" element={<RiskLab />} />
               <Route path="/advanced/assurance" element={<AssuranceLab />} />

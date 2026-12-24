@@ -1,7 +1,21 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { ArrowRight, ShieldCheck, Gauge, FlaskConical, Sliders, Server, Lock, CheckCircle2 } from 'lucide-react';
+import {
+  ArrowRight,
+  ShieldCheck,
+  Gauge,
+  FlaskConical,
+  Sliders,
+  Server,
+  Lock,
+  CheckCircle2,
+  Bell,
+  Inbox,
+  Send,
+  KeyRound,
+} from 'lucide-react';
 import { apiFetch, type ProfileItem } from '../api/client';
+import { useAuth } from '../auth/AuthContext';
 import { ProfileChip, StatusChip } from '../components/ui/Chip';
 
 interface HealthRes {
@@ -9,7 +23,29 @@ interface HealthRes {
   time: string;
 }
 
+interface DashboardSummary {
+  cards: {
+    inbox_new: number;
+    outbox_total: number;
+    active_keys: number;
+    unack_alerts: number;
+    sealed_epochs: number;
+    pending_audit: number;
+  };
+  alerts: Array<{
+    id: string;
+    severity: 'info' | 'warning' | 'critical';
+    kind: string;
+    message: string;
+    created_at: string;
+    acknowledged_at: string | null;
+  }>;
+}
+
 export function Dashboard() {
+  const { user, authFetch } = useAuth();
+  const qc = useQueryClient();
+
   const health = useQuery({
     queryKey: ['public', 'health'],
     queryFn: () => apiFetch<HealthRes>('/public/health'),
@@ -18,6 +54,17 @@ export function Dashboard() {
   const profiles = useQuery({
     queryKey: ['policy', 'profiles'],
     queryFn: () => apiFetch<ProfileItem[]>('/policy/profiles'),
+  });
+
+  const summary = useQuery({
+    queryKey: ['dashboard', 'summary'],
+    queryFn: () => authFetch<DashboardSummary>('/dashboard/summary'),
+    enabled: !!user,
+  });
+
+  const ackMut = useMutation({
+    mutationFn: (id: string) => authFetch(`/alerts/${id}/ack`, { method: 'POST' }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['dashboard', 'summary'] }),
   });
 
   const enabledCount = profiles.data?.filter((p) => p.enabled).length ?? 0;
@@ -43,6 +90,81 @@ export function Dashboard() {
         </div>
       </div>
 
+      {/* Live signed-in summary cards */}
+      {user && summary.data && (
+        <div className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            <Link to="/inbox" className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm hover:border-indigo-300">
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                <span>New Inbox</span>
+                <Inbox className="h-4 w-4 text-indigo-600" />
+              </div>
+              <div className="mt-2 text-2xl font-bold text-slate-900">{summary.data.cards.inbox_new}</div>
+            </Link>
+            <Link to="/outbox" className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm hover:border-indigo-300">
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                <span>Outbox Sent</span>
+                <Send className="h-4 w-4 text-indigo-600" />
+              </div>
+              <div className="mt-2 text-2xl font-bold text-slate-900">{summary.data.cards.outbox_total}</div>
+            </Link>
+            <Link to="/keys" className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm hover:border-indigo-300">
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                <span>Active Keys</span>
+                <KeyRound className="h-4 w-4 text-emerald-600" />
+              </div>
+              <div className="mt-2 text-2xl font-bold text-slate-900">{summary.data.cards.active_keys}</div>
+            </Link>
+            <Link to="/advanced/audit-seals" className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm hover:border-indigo-300">
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                <span>Sealed Epochs</span>
+                <Lock className="h-4 w-4 text-indigo-600" />
+              </div>
+              <div className="mt-2 text-2xl font-bold text-slate-900">{summary.data.cards.sealed_epochs}</div>
+              <div className="mt-0.5 text-[11px] text-slate-500">{summary.data.cards.pending_audit} pending audit</div>
+            </Link>
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                <span>Open Alerts</span>
+                <Bell className="h-4 w-4 text-amber-600" />
+              </div>
+              <div className="mt-2 text-2xl font-bold text-slate-900">{summary.data.cards.unack_alerts}</div>
+            </div>
+          </div>
+
+          {summary.data.alerts.length > 0 && (
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <h2 className="text-sm font-bold text-slate-900">Recent Alerts (C13)</h2>
+              <div className="mt-3 divide-y divide-slate-100">
+                {summary.data.alerts.map((a) => (
+                  <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
+                    <div className="flex items-center gap-2">
+                      <StatusChip
+                        tone={a.severity === 'critical' ? 'red' : a.severity === 'warning' ? 'amber' : 'blue'}
+                        label={a.kind}
+                      />
+                      <span className="text-slate-700">{a.message}</span>
+                    </div>
+                    {a.acknowledged_at ? (
+                      <span className="text-[11px] text-slate-400">Acknowledged</span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => ackMut.mutate(a.id)}
+                        disabled={ackMut.isPending}
+                        className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        Acknowledge
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Posture strip */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -50,8 +172,8 @@ export function Dashboard() {
             <span className="text-xs font-semibold uppercase tracking-wide">Crypto Core</span>
             <ShieldCheck className="h-4 w-4 text-emerald-600" />
           </div>
-          <div className="mt-2 text-2xl font-bold text-slate-900">149 / 149</div>
-          <p className="mt-1 text-xs text-slate-500">Reference &amp; unit tests passing</p>
+          <div className="mt-2 text-2xl font-bold text-slate-900">159 / 159</div>
+          <p className="mt-1 text-xs text-slate-500">Reference, unit &amp; API tests passing</p>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">

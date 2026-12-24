@@ -93,7 +93,9 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
         finally:
             await db.close()
 
+    from .routers import audit as audit_router
     from .routers import auth as auth_router
+    from .routers import dashboard as dashboard_router
     from .routers import documents as documents_router
     from .routers import institutions as institutions_router
     from .routers import keys as keys_router
@@ -106,6 +108,8 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
     app.include_router(users_router.router)
     app.include_router(keys_router.router)
     app.include_router(documents_router.router)
+    app.include_router(audit_router.router)
+    app.include_router(dashboard_router.router)
 
     app.add_middleware(
         CORSMiddleware,

@@ -18,6 +18,8 @@ import {
   Inbox,
   Send,
   FilePlus2,
+  ScrollText,
+  Server,
 } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
 
@@ -34,7 +36,10 @@ const MAIN_NAV: NavItem[] = [
   { to: '/inbox', label: 'Inbox', icon: Inbox },
   { to: '/outbox', label: 'Outbox', icon: Send },
   { to: '/keys', label: 'Keys & Directory', icon: KeyRound, badge: 'C3' },
+  { to: '/audit', label: 'Audit Log', icon: ScrollText, badge: 'C9' },
+  { to: '/advanced/audit-seals', label: 'Audit Seals', icon: Lock, badge: 'A9' },
   { to: '/admin/institutions', label: 'Institutions', icon: Building2, badge: 'C1' },
+  { to: '/admin/system', label: 'System Info', icon: Server, badge: 'C10' },
   { to: '/advanced/modes', label: 'Protection Modes', icon: Sliders, badge: 'E1' },
   { to: '/advanced/risk', label: 'Risk & Mosca Lab', icon: Gauge, badge: 'A10' },
   { to: '/advanced/assurance', label: 'Assurance Lab', icon: FlaskConical, badge: 'A11' },

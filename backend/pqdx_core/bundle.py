@@ -35,6 +35,7 @@ def verify_audit_proof_checks(
     trusted_admin_fingerprint_hex: str,
     admin_public_key_bytes: bytes,
     admin_key_id: str,
+    admin_algorithm: str = "ML-DSA-65",
 ) -> tuple[str, list[CheckResult]]:
     """Verify AP-01..AP-05 for one AuditProofOut (feature A9)."""
     checks: list[CheckResult] = []
@@ -68,7 +69,7 @@ def verify_audit_proof_checks(
         epoch_no = int(seal["epoch_no"])
         sig_ok = verify_single(
             registry,
-            "ML-DSA-65",
+            admin_algorithm,
             admin_public_key_bytes,
             sig_b64u,
             SEAL_LABEL,
@@ -82,12 +83,12 @@ def verify_audit_proof_checks(
             "AP-04",
             "seal_signature",
             "pass" if sig_ok else "fail",
-            "ML-DSA-65 seal signature valid." if sig_ok else "Seal signature invalid.",
+            f"{admin_algorithm} seal signature valid." if sig_ok else "Seal signature invalid.",
         )
     )
 
     # AP-05: signer trust
-    fp = compute_fingerprint_hex("ML-DSA-65", admin_public_key_bytes)
+    fp = compute_fingerprint_hex(admin_algorithm, admin_public_key_bytes)
     trust_ok = fp == trusted_admin_fingerprint_hex and key_id == admin_key_id
     checks.append(
         CheckResult(
