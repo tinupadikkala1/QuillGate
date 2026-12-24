@@ -15,25 +15,10 @@ import { AssuranceLab } from './pages/AssuranceLab';
 import { AuditLogPage } from './pages/AuditLogPage';
 import { AuditSealsPage } from './pages/AuditSealsPage';
 import { SystemInfoPage } from './pages/SystemInfoPage';
+import { OfflineVerifierPage } from './pages/OfflineVerifierPage';
 import { GLOSSARY } from './lib/glossary';
 
 const queryClient = new QueryClient();
-
-function OfflineVerifierStub() {
-  return (
-    <div className="space-y-4">
-      <h1 className="text-2xl font-bold tracking-tight text-slate-900">Offline Verifier (E3)</h1>
-      <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center">
-        <p className="text-sm text-slate-700">
-          Use the standalone CLI for fully offline checks with zero server trust:
-        </p>
-        <pre className="mt-3 inline-block rounded-lg bg-slate-950 px-4 py-2 font-mono text-xs text-emerald-300">
-          pqdx-verify verify &lt;bundle.json&gt; --trust-anchor &lt;anchor.json&gt;
-        </pre>
-      </div>
-    </div>
-  );
-}
 
 function GlossaryPage() {
   return (
@@ -75,7 +60,7 @@ export function App() {
               <Route path="/advanced/modes" element={<ProtectionModes />} />
               <Route path="/advanced/risk" element={<RiskLab />} />
               <Route path="/advanced/assurance" element={<AssuranceLab />} />
-              <Route path="/verify" element={<OfflineVerifierStub />} />
+              <Route path="/verify" element={<OfflineVerifierPage />} />
               <Route path="/glossary" element={<GlossaryPage />} />
             </Routes>
           </AppShell>

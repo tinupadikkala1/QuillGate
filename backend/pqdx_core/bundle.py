@@ -497,6 +497,7 @@ def verify_offline_bundle(
                 trusted_admin_fingerprint_hex=anchor_fp,
                 admin_public_key_bytes=anchor_pk,
                 admin_key_id=trust_anchor["key_id"],
+                admin_algorithm=trust_anchor["algorithm"],
             )
             if v != "VERIFIED":
                 first_bad = next((c.id for c in ap_checks if c.status == "fail"), "AP-01")

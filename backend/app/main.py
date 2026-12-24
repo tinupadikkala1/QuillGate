@@ -100,6 +100,7 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
     from .routers import institutions as institutions_router
     from .routers import keys as keys_router
     from .routers import users as users_router
+    from .routers import verify as verify_router
 
     app = FastAPI(title="PQDX / QuillGate API", version=APP_VERSION, lifespan=lifespan)
     app.add_exception_handler(ApiError, api_error_handler)  # type: ignore[arg-type]
@@ -110,6 +111,7 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
     app.include_router(documents_router.router)
     app.include_router(audit_router.router)
     app.include_router(dashboard_router.router)
+    app.include_router(verify_router.router)
 
     app.add_middleware(
         CORSMiddleware,

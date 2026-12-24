@@ -108,6 +108,26 @@ export function DocumentDetailPage() {
     URL.revokeObjectURL(url);
   }
 
+  async function handleExportBundle() {
+    if (!id || !accessToken) return;
+    setErr(null);
+    const res = await fetch(`${API_BASE}/documents/${id}/bundle`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!res.ok) {
+      const b = await res.json().catch(() => ({}));
+      setErr(b?.error?.message ?? 'Bundle export failed.');
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `evidence-bundle-${id.slice(0, 8)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   const doc = docQuery.data;
   if (!doc) return <div className="p-6 text-sm text-slate-500">Loading document…</div>;
 
@@ -131,6 +151,15 @@ export function DocumentDetailPage() {
         </div>
 
         <div className="flex flex-wrap gap-2">
+          {(doc.status === 'SENT' || doc.status === 'REVOKED') && (
+            <button
+              type="button"
+              onClick={() => void handleExportBundle()}
+              className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-100"
+            >
+              <Download className="h-4 w-4" /> Export Bundle (E3)
+            </button>
+          )}
           {doc.my_role === 'recipient' && myRec?.status === 'DELIVERED' && doc.status !== 'REVOKED' && (
             <button
               type="button"
