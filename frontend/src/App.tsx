@@ -16,6 +16,8 @@ import { AuditLogPage } from './pages/AuditLogPage';
 import { AuditSealsPage } from './pages/AuditSealsPage';
 import { SystemInfoPage } from './pages/SystemInfoPage';
 import { OfflineVerifierPage } from './pages/OfflineVerifierPage';
+import { PolicyCenterPage } from './pages/PolicyCenterPage';
+import { TransparencyLogPage } from './pages/TransparencyLogPage';
 import { GLOSSARY } from './lib/glossary';
 
 const queryClient = new QueryClient();
@@ -55,6 +57,8 @@ export function App() {
               <Route path="/keys" element={<KeysPage />} />
               <Route path="/audit" element={<AuditLogPage />} />
               <Route path="/advanced/audit-seals" element={<AuditSealsPage />} />
+              <Route path="/advanced/transparency" element={<TransparencyLogPage />} />
+              <Route path="/admin/policy" element={<PolicyCenterPage />} />
               <Route path="/admin/institutions" element={<InstitutionsPage />} />
               <Route path="/admin/system" element={<SystemInfoPage />} />
               <Route path="/advanced/modes" element={<ProtectionModes />} />

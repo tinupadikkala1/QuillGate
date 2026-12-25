@@ -20,6 +20,8 @@ import {
   FilePlus2,
   ScrollText,
   Server,
+  GitBranch,
+  Shield,
 } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
 
@@ -38,6 +40,8 @@ const MAIN_NAV: NavItem[] = [
   { to: '/keys', label: 'Keys & Directory', icon: KeyRound, badge: 'C3' },
   { to: '/audit', label: 'Audit Log', icon: ScrollText, badge: 'C9' },
   { to: '/advanced/audit-seals', label: 'Audit Seals', icon: Lock, badge: 'A9' },
+  { to: '/advanced/transparency', label: 'Transparency Log', icon: GitBranch, badge: 'A7' },
+  { to: '/admin/policy', label: 'Policy Center', icon: Shield, badge: 'A1' },
   { to: '/admin/institutions', label: 'Institutions', icon: Building2, badge: 'C1' },
   { to: '/admin/system', label: 'System Info', icon: Server, badge: 'C10' },
   { to: '/advanced/modes', label: 'Protection Modes', icon: Sliders, badge: 'E1' },

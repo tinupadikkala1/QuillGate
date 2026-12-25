@@ -99,6 +99,8 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
     from .routers import documents as documents_router
     from .routers import institutions as institutions_router
     from .routers import keys as keys_router
+    from .routers import policy as policy_router
+    from .routers import tlog as tlog_router
     from .routers import users as users_router
     from .routers import verify as verify_router
 
@@ -112,6 +114,8 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
     app.include_router(audit_router.router)
     app.include_router(dashboard_router.router)
     app.include_router(verify_router.router)
+    app.include_router(policy_router.router)
+    app.include_router(tlog_router.router)
 
     app.add_middleware(
         CORSMiddleware,
