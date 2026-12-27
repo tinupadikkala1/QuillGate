@@ -42,6 +42,8 @@ This file tracks what has been completed (with commit hashes) and what is still 
 
 ## Left to Do
 
+- [x] **E2: Parameter Lab** — Interactive profile comparison page (`/advanced/parameters`) with Recharts overhead & security-rank bar charts and document-size overhead ratio table.
+
 ### Core & Testing
 - [ ] **C11: Benchmarks runner & UI** — API to run/store crypto benchmarks across enabled profiles + Recharts visualization page.
 - [ ] **C12: Security test / mutation runner & UI** — API to execute the 22-operator fuzz suite against live bundles + pass/fail report UI.
@@ -54,7 +56,6 @@ This file tracks what has been completed (with commit hashes) and what is still 
 - [ ] **A6: Selective disclosure builder** — structured record creation, Merkle field redaction, presentation context binding + UI.
 - [ ] **A7 (extra): Key transparency attack simulation** — tamper/restore simulation (`attack_simulations` table) and split-view detection UI.
 - [ ] **A8 (extra): Broadcast add/remove addenda** — recipient addenda signing API + UI on sent documents.
-- [ ] **E2: Parameter Lab** — interactive parameter/overhead comparison tool UI.
 - [ ] **E4 (extra): Chunk Explorer** — visual inspection of encrypted chunk framing & nonce derivation for a document.
 - [ ] **E5: Cloud Worker proxy** — optional Cloudflare Worker/D1 integration + status UI.
 - [ ] **D1: Demo Center** — one-click guided demo scenario runner UI.

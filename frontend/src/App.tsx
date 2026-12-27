@@ -18,6 +18,7 @@ import { SystemInfoPage } from './pages/SystemInfoPage';
 import { OfflineVerifierPage } from './pages/OfflineVerifierPage';
 import { PolicyCenterPage } from './pages/PolicyCenterPage';
 import { TransparencyLogPage } from './pages/TransparencyLogPage';
+import { ParameterLabPage } from './pages/ParameterLabPage';
 import { GLOSSARY } from './lib/glossary';
 
 const queryClient = new QueryClient();
@@ -62,6 +63,7 @@ export function App() {
               <Route path="/admin/institutions" element={<InstitutionsPage />} />
               <Route path="/admin/system" element={<SystemInfoPage />} />
               <Route path="/advanced/modes" element={<ProtectionModes />} />
+              <Route path="/advanced/parameters" element={<ParameterLabPage />} />
               <Route path="/advanced/risk" element={<RiskLab />} />
               <Route path="/advanced/assurance" element={<AssuranceLab />} />
               <Route path="/verify" element={<OfflineVerifierPage />} />
