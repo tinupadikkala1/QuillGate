@@ -40,6 +40,8 @@ interface DisclosureResult {
   signature_b64u: string;
   signature_valid: boolean;
   bundle_sha256_hex: string;
+  dummy_padding_count?: number;
+  bundle?: Record<string, unknown>;
 }
 
 interface SavedDisclosure {
@@ -76,6 +78,7 @@ export function AdvancedStudioPage() {
   const [revealDegree, setRevealDegree] = useState(true);
   const [revealGpa, setRevealGpa] = useState(false);
   const [revealInternalId, setRevealInternalId] = useState(false);
+  const [padTo, setPadTo] = useState<number>(8);
   const [discRes, setDiscRes] = useState<DisclosureResult | null>(null);
   const [discErr, setDiscErr] = useState<string | null>(null);
   const [discVerifyMsg, setDiscVerifyMsg] = useState<string | null>(null);
@@ -178,6 +181,7 @@ export function AdvancedStudioPage() {
             { name: 'internal_id', value: 'UNI-2026-0442' },
           ],
           reveal_names,
+          pad_to: padTo > 4 ? padTo : null,
         }),
       });
       setDiscRes(res);
@@ -185,6 +189,17 @@ export function AdvancedStudioPage() {
     } catch (e) {
       setDiscErr(e instanceof Error ? e.message : 'Disclosure build failed. Unlock a signing key on the Keys page first.');
     }
+  };
+
+  const downloadDisclosureBundle = () => {
+    if (!discRes?.bundle) return;
+    const blob = new Blob([JSON.stringify(discRes.bundle, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `disclosure-${discRes.export_id.slice(0, 8)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const verifyCurrentDisclosure = async () => {
@@ -350,6 +365,14 @@ export function AdvancedStudioPage() {
               <input type="checkbox" checked={revealInternalId} onChange={(e) => setRevealInternalId(e.target.checked)} />
               internal_id
             </label>
+            <label className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <span className="text-slate-600">pad_to:</span>
+              <select value={padTo} onChange={(e) => setPadTo(Number(e.target.value))} className="bg-transparent font-mono">
+                <option value={4}>none (4)</option>
+                <option value={8}>8 fields</option>
+                <option value={16}>16 fields</option>
+              </select>
+            </label>
           </div>
           <div className="flex flex-wrap gap-2">
             <button
@@ -361,13 +384,22 @@ export function AdvancedStudioPage() {
               Sign &amp; generate redacted proof
             </button>
             {discRes && (
-              <button
-                type="button"
-                onClick={() => void verifyCurrentDisclosure()}
-                className="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
-              >
-                Verify proof publicly
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => void verifyCurrentDisclosure()}
+                  className="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                >
+                  Verify proof publicly
+                </button>
+                <button
+                  type="button"
+                  onClick={downloadDisclosureBundle}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  Download bundle (.json)
+                </button>
+              </>
             )}
           </div>
           {discErr && <div className="text-xs text-rose-700">{discErr}</div>}
@@ -380,7 +412,7 @@ export function AdvancedStudioPage() {
             <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-slate-900">
-                  Revealed {discRes.revealed.length} · Hidden {discRes.hidden_count} field(s) · {discRes.signature_algorithm}
+                  Revealed {discRes.revealed.length} · Hidden {discRes.hidden_count} ({discRes.dummy_padding_count ?? 0} padded) · {discRes.signature_algorithm}
                 </span>
                 <StatusChip
                   tone={discRes.proofs_verified && discRes.signature_valid ? 'green' : 'red'}

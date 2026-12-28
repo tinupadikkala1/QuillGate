@@ -131,6 +131,7 @@ class DisclosureIn(Base):
     document_type: str = Field(default="degree_certificate")
     fields: list[dict[str, Any]] = Field(min_length=1, max_length=32)
     reveal_names: list[str] = Field(min_length=1)
+    pad_to: int | None = Field(default=None, ge=1, le=64)
 
 
 class ApprovalPolicyIn(Base):
@@ -1198,7 +1199,9 @@ async def build_selective_disclosure(
             schema_id=body.schema_id,
             fields=body.fields,
             created_at=now,
+            pad_to=body.pad_to,
         )
+        dummy_padding_count = int(header["field_count"]) - len(body.fields)
         all_fields = content["fields"]
         positions = [i for i, f in enumerate(all_fields) if f["name"] in body.reveal_names]
         if not positions:
@@ -1284,6 +1287,7 @@ async def build_selective_disclosure(
         "header": header,
         "revealed": revealed,
         "hidden_count": hidden_count,
+        "dummy_padding_count": dummy_padding_count,
         "proofs_verified": ok,
         "reason": reason,
         "signature_algorithm": krow["algorithm"],
@@ -1292,6 +1296,17 @@ async def build_selective_disclosure(
         "signature_valid": True,
         "bundle_sha256_hex": bundle_hash,
         "created_at": now,
+        "bundle": {
+            "format": "pqdx-disclosure/1",
+            "export_id": export_id,
+            "profile_id": rec_profile_id,
+            "header": header,
+            "revealed": revealed,
+            "hidden_count": hidden_count,
+            "signature": sigs[0],
+            "bundle_sha256_hex": bundle_hash,
+            "created_at": now,
+        },
     }
 
 

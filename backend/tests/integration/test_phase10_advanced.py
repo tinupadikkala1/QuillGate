@@ -84,7 +84,7 @@ async def test_phase10_advanced_endpoints(tmp_path: Path) -> None:
             b_one = await client.get(f"/api/v1/batches/{bid}", headers=ha)
             assert b_one.status_code == 200 and b_one.json()["signature_valid"] is True
 
-            # A6: Persisted & signed selective disclosure builder + verify endpoint
+            # A6: Persisted & signed selective disclosure builder with pad_to + verify endpoint
             d_res = await client.post(
                 "/api/v1/disclosures/build",
                 headers=ha,
@@ -97,12 +97,16 @@ async def test_phase10_advanced_endpoints(tmp_path: Path) -> None:
                         {"name": "secret_id", "value": "INTERNAL-99"},
                     ],
                     "reveal_names": ["student_name", "gpa"],
+                    "pad_to": 8,
                 },
             )
             assert d_res.status_code == 201, d_res.text
             dj = d_res.json()
             assert dj["proofs_verified"] is True and dj["signature_valid"] is True
-            assert dj["hidden_count"] == 1
+            assert dj["header"]["field_count"] == 8
+            assert dj["hidden_count"] == 6
+            assert dj["dummy_padding_count"] == 5
+            assert dj["bundle"]["format"] == "pqdx-disclosure/1"
 
             d_list = (await client.get("/api/v1/disclosures", headers=ha)).json()
             assert d_list["total"] == 1 and d_list["items"][0]["signature_valid"] is True
