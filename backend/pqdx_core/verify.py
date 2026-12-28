@@ -348,7 +348,7 @@ def verify_package(registry: AlgorithmRegistry, ctx: VerifyContext) -> VerifyRep
             gen = int(wrap.get("generation", 1))
             if gen < 1:
                 raise ValueError(f"invalid wrap generation: {gen}")
-            if gen == 1:
+            if gen == 1 and not via_addendum:
                 pkg_wraps = pkg.header.get("key_wraps") or []
                 matching_wrap = next(
                     (

@@ -566,6 +566,21 @@ class DocumentService:
                         (doc_id, rid, json.dumps(r["kem_key_ids"]), now),
                     )
                 )
+
+            # A8: Store sender-copy wrap so sender can add new recipients post-send
+            sender_kem_ids: list[str] = []
+            for kalg in profile.kem:
+                skr = await self.db.fetch_one(
+                    "SELECT id FROM keys WHERE institution_id = ? AND purpose = 'kem' "
+                    "AND algorithm = ? AND status = 'active' ORDER BY created_at DESC LIMIT 1",
+                    (user["institution_id"], kalg),
+                )
+                if skr is None:
+                    sender_kem_ids = []
+                    break
+                sender_kem_ids.append(skr["id"])
+            if sender_kem_ids:
+                await _wrap_for(user["institution_id"], sender_kem_ids, True)
             t_wrap = (time.perf_counter() - t3) * 1000
 
             # Build and store package v2
@@ -941,6 +956,14 @@ class DocumentService:
             else doc["payload_sha256_hex"]
         )
         pkg_bytes = await self.storage.get(pkg_key)
+        add_rows = await self.db.fetch_all(
+            "SELECT addendum_json, signatures_json FROM recipient_addenda WHERE document_id = ? ORDER BY created_at ASC",
+            (doc["id"],),
+        )
+        addenda_list = [
+            {"addendum": json.loads(ar["addendum_json"]), "signatures": json.loads(ar["signatures_json"])}
+            for ar in add_rows
+        ]
         vctx = VerifyContext(
             package_bytes=pkg_bytes,
             stored_manifest_json=doc["manifest_json"],
@@ -957,6 +980,7 @@ class DocumentService:
             current_wrap=wrap_dict,
             recipient_kem_secrets=kem_secrets,
             recipient_kem_public_keys=kem_pks,
+            addenda=addenda_list,
             witness_chain=witness_chain,
             now_iso=utc_now_iso(),
         )

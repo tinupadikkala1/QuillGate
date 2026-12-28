@@ -1481,6 +1481,193 @@ async def create_addendum(
     }
 
 
+class AddRecipientsIn(Base):
+    recipient_institution_ids: list[str] = Field(min_length=1, max_length=10)
+    note: str = Field(default="Added recipient post-send.", min_length=1, max_length=500)
+
+
+@router.post("/documents/{doc_id}/recipients/add", status_code=201)
+async def add_recipients_post_send(
+    doc_id: str,
+    body: AddRecipientsIn,
+    user: dict[str, Any] = Depends(require("doc.send")),
+    db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
+    vault: KeyVault = Depends(get_vault),
+    audit: AuditService = Depends(get_audit),
+) -> dict[str, Any]:
+    doc = await _assert_doc_access(db, doc_id, user, sender_only=True)
+    if doc["status"] != "SENT" or not doc["manifest_json"]:
+        raise ApiError("INVALID_STATE", "Only SENT documents can add recipients post-send.")
+
+    sender_wrap = await db.fetch_one(
+        "SELECT * FROM key_wraps WHERE document_id = ? AND recipient_institution_id = ? "
+        "AND is_sender_copy = 1 AND is_current = 1",
+        (doc_id, user["institution_id"]),
+    )
+    if sender_wrap is None:
+        raise ApiError("CONFLICT", "No sender-copy wrap stored for this document; cannot add recipients post-send.")
+
+    profile_id = int(doc["profile_id"])
+    profile = get_profile(profile_id)
+    manifest = json.loads(doc["manifest_json"])
+    sender_sig_ids: list[str] = list(manifest["sender"]["key_ids"])
+
+    # Require unlocked sender KEM keys (to unwrap sender copy) and sender sig keys (to sign addendum/v2)
+    s_kem_ids: list[str] = json.loads(sender_wrap["kem_key_ids_json"])
+    s_kem_cts = [b64u_decode(c) for c in json.loads(sender_wrap["kem_ciphertexts_json"])]
+    s_kem_sks: list[bytes] = []
+    s_kem_pks: list[bytes] = []
+    locked: list[str] = []
+    for kid in s_kem_ids:
+        kr = await db.fetch_one("SELECT public_key_b64u FROM keys WHERE id = ?", (kid,))
+        s_kem_pks.append(b64u_decode(kr["public_key_b64u"]) if kr else b"")
+        try:
+            s_kem_sks.append(vault.get_secret(user["id"], kid))
+        except KeyLockedError:
+            locked.append(kid)
+    s_sig_secrets: list[tuple[str, bytes]] = []
+    for kid in sender_sig_ids:
+        try:
+            s_sig_secrets.append((kid, vault.get_secret(user["id"], kid)))
+        except KeyLockedError:
+            locked.append(kid)
+    if locked:
+        raise KeyLockedError(locked)
+
+    # Unwrap DEK from sender copy
+    sss = [reg.get_kem(profile.kem[i]).decaps(s_kem_sks[i], s_kem_cts[i]) for i in range(len(profile.kem))]
+    kek = derive_kek(sss, profile.name, doc_id, user["institution_id"], user["institution_id"], s_kem_ids[0], s_kem_cts, s_kem_pks)
+    dek = unwrap_dek(kek, b64u_decode(sender_wrap["wrapped_dek_b64u"]), doc_id, user["institution_id"], b64u_decode(sender_wrap["wrap_nonce_b64u"]))
+
+    now = utc_now_iso()
+    added_entries: list[dict[str, Any]] = []
+    stmts: list[Stmt] = []
+    for rid in dict.fromkeys(body.recipient_institution_ids):
+        if rid == user["institution_id"]:
+            raise ApiError("VALIDATION_ERROR", "Cannot add your own institution as a recipient.")
+        rinst = await db.fetch_one("SELECT status FROM institutions WHERE id = ?", (rid,))
+        if rinst is None or rinst["status"] != "approved":
+            raise ApiError("INSTITUTION_NOT_APPROVED", f"Recipient institution {rid} is not approved.")
+        perm = await db.fetch_one(
+            "SELECT allowed FROM send_permissions WHERE sender_institution_id = ? AND recipient_institution_id = ?",
+            (user["institution_id"], rid),
+        )
+        if perm is None or not perm["allowed"]:
+            raise ApiError("SEND_NOT_PERMITTED", f"Send permission not granted for {rid}.")
+        existing_rec = await db.fetch_one(
+            "SELECT 1 AS ok FROM document_recipients WHERE document_id = ? AND recipient_institution_id = ?",
+            (doc_id, rid),
+        )
+        if existing_rec is not None:
+            continue
+
+        r_kem_ids: list[str] = []
+        r_cts: list[bytes] = []
+        r_sss: list[bytes] = []
+        r_pks: list[bytes] = []
+        for kalg in profile.kem:
+            kr = await db.fetch_one(
+                "SELECT id, public_key_b64u FROM keys WHERE institution_id = ? AND purpose = 'kem' "
+                "AND algorithm = ? AND status = 'active' ORDER BY created_at DESC LIMIT 1",
+                (rid, kalg),
+            )
+            if kr is None:
+                raise ApiError("NO_RECIPIENT_KEY", f"Recipient {rid} lacks active {kalg} KEM key.")
+            pk = b64u_decode(kr["public_key_b64u"])
+            ct, ss = reg.get_kem(kalg).encaps(pk)
+            r_kem_ids.append(kr["id"])
+            r_pks.append(pk)
+            r_cts.append(ct)
+            r_sss.append(ss)
+
+        r_kek = derive_kek(r_sss, profile.name, doc_id, user["institution_id"], rid, r_kem_ids[0], r_cts, r_pks)
+        r_nonce = os.urandom(12)
+        r_wdek = wrap_dek(r_kek, dek, doc_id, rid, r_nonce)
+        stmts.append(
+            Stmt(
+                "INSERT INTO key_wraps (id, document_id, recipient_institution_id, is_sender_copy, generation, "
+                "profile_id, kem_key_ids_json, kem_algorithms_json, kem_ciphertexts_json, wrap_nonce_b64u, "
+                "wrapped_dek_b64u, is_current, created_at) VALUES (?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, 1, ?)",
+                (
+                    new_id(),
+                    doc_id,
+                    rid,
+                    profile_id,
+                    json.dumps(r_kem_ids),
+                    json.dumps(list(profile.kem)),
+                    json.dumps([b64u_encode(c) for c in r_cts]),
+                    b64u_encode(r_nonce),
+                    b64u_encode(r_wdek),
+                    now,
+                ),
+            )
+        )
+        stmts.append(
+            Stmt(
+                "INSERT INTO document_recipients (document_id, recipient_institution_id, recipient_key_ids_json, "
+                "status, delivered_at) VALUES (?, ?, ?, 'DELIVERED', ?)",
+                (doc_id, rid, json.dumps(r_kem_ids), now),
+            )
+        )
+        stmts.append(
+            Stmt(
+                "INSERT INTO alerts (id, institution_id, severity, kind, message, detail_json, created_at) "
+                "VALUES (?, ?, 'info', 'NEW_DOCUMENT', ?, ?, ?)",
+                (
+                    new_id(),
+                    rid,
+                    f"Added as recipient to document: {doc['title']}",
+                    json.dumps({"document_id": doc_id}),
+                    now,
+                ),
+            )
+        )
+        added_entries.append({"institution_id": rid, "kem_key_ids": r_kem_ids})
+
+    if not added_entries:
+        raise ApiError("CONFLICT", "All specified institutions are already recipients of this document.")
+
+    add_body = {
+        "doc_id": doc_id,
+        "manifest_hash_hex": doc["manifest_hash_hex"],
+        "action": "add",
+        "added": added_entries,
+        "note": body.note,
+        "at": now,
+    }
+    canon = canonical_json(add_body)
+    comps = sign_components(reg, profile, s_sig_secrets, b"addendum/v2", ctx_addendum(profile_id, doc_id), canon)
+    sigs_list = [
+        {"component_index": c.component_index, "algorithm": c.algorithm, "key_id": c.key_id, "signature_b64u": c.signature_b64u}
+        for c in comps
+    ]
+    aid = new_id()
+    stmts.append(
+        Stmt(
+            "INSERT INTO recipient_addenda (id, document_id, addendum_json, signatures_json, created_by_user_id, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (aid, doc_id, canon.decode("utf-8"), json.dumps(sigs_list), user["id"], now),
+        )
+    )
+    await db.batch(stmts)
+    await audit.append(
+        "document.recipients_added",
+        actor_user_id=user["id"],
+        actor_institution_id=user["institution_id"],
+        entity_type="document",
+        entity_id=doc_id,
+        payload={"addendum_id": aid, "added": [a["institution_id"] for a in added_entries]},
+    )
+    return {
+        "id": aid,
+        "document_id": doc_id,
+        "added": added_entries,
+        "signature_algorithms": [c.algorithm for c in comps],
+        "created_at": now,
+    }
+
+
 # --- E5: Cloud Worker proxy status ---
 @router.get("/cloud/status")
 async def cloud_worker_status(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
