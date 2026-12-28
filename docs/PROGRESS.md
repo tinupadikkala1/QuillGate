@@ -3,7 +3,7 @@
 This file tracks what has been completed (with commit hashes) and any optional future work against `MASTER_SPEC_v1.1.0.md`.
 
 **Last updated:** 2026-12-28  
-**Current test status:** 167 backend tests passing, 2 live-`liboqs` skipped in sandbox (live `liboqs 0.16.0` suite & A11 fuzzer 110/110 verified on host) · Frontend `tsc --noEmit && vite build` clean
+**Current test status:** 171 backend tests passing live on `liboqs 0.16.0` (0 skipped) · Live 7-profile A11 fuzzer **154/154 (`1000/1000`, 0 accepted)** · Frontend `tsc --noEmit && vite build` clean
 
 ---
 
@@ -51,13 +51,16 @@ This file tracks what has been completed (with commit hashes) and any optional f
 - [x] **Fix 1: Auth guards & real asymmetric signatures for A3/A8** (`bc99c8c`) — Added `get_current_user`/institution spoofing/hex checks on `POST /tlog/head-exchange`, `require("key.admin")` on `POST /tlog/simulations/{sim_id}/restore`, `_assert_doc_access` across `seals`/`receipts`/`inspector`/`addenda`, and real `KeyVault` `sign_single`/`verify_single` on `A3` policies/receipts and `A8` addenda. Updated `TransparencyLogPage` and `DocumentExtrasPanel`.
 - [x] **Fix 2: Live `liboqs 0.16.0` E2E test suite & ML-DSA-65 preference** (`09de7d3`) — Added `backend/tests/integration/test_liboqs_e2e.py` (auto-skips only if `liboqs.so` is absent) and updated `_get_unlocked_inst_sig_key` to prefer `ML-DSA-65` over classical fallback keys.
 - [x] **Fix 3: A2 `SLH-DSA-SHA2-128s` archival seal chain & verification** (`50c861b`) — Added `POST /api/v1/documents/{doc_id}/seals` (chained `SLH-DSA-SHA2-128s` seals with fail-closed `503`), `GET /api/v1/documents/{doc_id}/seals/verify` (`validate_chain`), UI controls in `DocumentExtrasPanel`, and `test_phase15_archival_seals.py`.
-- [x] **Fix 4: A11 22-operator adversarial fuzzer & live runner UI** (`d4e713b`) — Added `backend/app/services/fuzz_service.py`, `backend/app/routers/fuzz.py` (persisting runs to `fuzz_runs`), runner UI in `AssuranceLab.tsx`, and `test_phase16_fuzz_runner.py`. Verified **110/110 cells (`1000/1000`), 0 mutants accepted** against live `liboqs 0.16.0`.
+- [x] **Fix 4: A11 22-operator adversarial fuzzer & live runner UI** (`d4e713b`) — Added `backend/app/services/fuzz_service.py`, `backend/app/routers/fuzz.py` (persisting runs to `fuzz_runs`), runner UI in `AssuranceLab.tsx`, and `test_phase16_fuzz_runner.py`.
+- [x] **`HQC-3` mapping (Profiles 4 & 5) & `verify.py` header wrap fix** (`57d6292`) — Mapped logical `HQC-192` to `liboqs 0.16.0` NIST Category 3 `HQC-3` (`hqc@161cd4f`, documented in `docs/DEVIATIONS.md`), seeded standby `HQC-192`/`SLH-DSA-SHA2-128s` keys, toggled `is_standby` on `A1` emergency mode, expanded `test_liboqs_e2e.py` to all 7 profiles + emergency failover, and fixed the missing `ctx_witness` import and `generation == 1` `pkg.header["key_wraps"]` integrity check caught by the live fuzzer (**154/154, `1000/1000`, 0 mutants accepted**).
+- [x] **Persisted & signed `A5` batches & `A6` selective disclosures** (`5345d65`) — Persisted and signed `batches` (`batch-header/v2`) and `structured_records`/`disclosure_exports` (`record-header/v2`) using unlocked institution keys (preferring `ML-DSA-65`), added `GET /batches/{id}`, `GET /disclosures`, and public `POST /disclosures/verify`, and updated `AdvancedStudioPage` + `test_phase10_advanced.py`.
+- [x] **`A4` live envelope re-wrap migration & inspector fix** (`ed469b5`) — Fixed `kem_algorithms_json` in `GET /documents/{id}/inspector`, implemented `POST /api/v1/migrations/rewrap` with witness signing, loaded `witness_chain` and fixed `generation > 1` `sender_for_kek` in `document_service.py`, added UI controls/history in `AdvancedStudioPage`, and verified live `CLASSICAL` → `HYBRID` migration + witness tamper rejection in `test_phase17_rewrap_migration.py`.
 
 ---
 
 ## Remaining / External Post-Prototype Items
-All core hardening and live-PQC fixes (Fixes 1–4) are complete. Remaining optional or external/production-only items are tracked in `docs/FUTURE_WORK.md`:
-- `HQC-192` algorithm name mapping for `liboqs 0.16.0` (profiles 4 `NONLATTICE` and 5 `CROSS_DUAL` currently fail closed because `liboqs 0.16.0` exposes `HQC-1/3/5`).
-- Full `A4` migration job execution, persisted `A5`/`A6` batch and selective-disclosure document flows, and live `E5` Cloudflare Worker CRUD deployment.
-- Production HSM/KMS custody, external STH witnesses, and third-party security audit.
+All software features and live-PQC hardening steps in scope for the academic prototype (including all 7 profiles `1–7`, `A1`–`A11`, `C1`–`C13`, `E1`–`E4`) are complete and verified live on `liboqs 0.16.0`. Remaining external/production-only items are tracked in `docs/FUTURE_WORK.md`:
+- Live `E5` Cloudflare Worker + R2/D1 deployment credentials and automated sync tests (scaffold is in `cloud/worker/`).
+- Revisit literal `HQC-192` naming once NIST finalizes HQC parameter sizes.
+- Production HSM/KMS custody, external STH witnesses, scheduled renewal worker, and third-party cryptographic audit.
 

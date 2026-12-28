@@ -3,7 +3,7 @@
 Potential enhancements beyond this academic prototype:
 
 - **HSM / Hardware Key Custody**: Replace local Argon2id + AES-256-GCM keyfiles with PKCS#11 / KMS-backed signing and KEM operations.
-- **Full `HQC-192` Mechanism Mapping**: Add explicit mechanism negotiation once `liboqs` standardizes `HQC-192` naming (currently `HQC-1/3/5`).
+- **Literal `HQC-192` Mechanism Standardization**: `HQC-192` currently maps to `liboqs 0.16.0`'s NIST Category 3 revision `HQC-3` (`hqc@161cd4f`, documented in `docs/DEVIATIONS.md`); revisit once NIST finalizes HQC parameter naming and sizes.
 - **Live Cloudflare Worker + D1 Deployment**: Wire end-to-end automated sync tests against a deployed Worker/R2/D1 environment for `E5`.
 - **External Transparency Log Witnesses**: Add independent third-party witness co-signing for `tlog_sth` and cross-institution head gossip.
 - **Background Renewal Worker**: Automate periodic `SLH-DSA` archival seal renewal (`A2`) and scheduled `A9` audit epoch sealing.
