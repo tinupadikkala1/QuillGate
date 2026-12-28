@@ -3,7 +3,7 @@
 This file tracks what has been completed (with commit hashes) and any optional future work against `MASTER_SPEC_v1.1.0.md`.
 
 **Last updated:** 2026-12-28  
-**Current test status:** 166 backend tests passing · Frontend `tsc --noEmit && vite build` clean
+**Current test status:** 167 backend tests passing, 2 live-`liboqs` skipped in sandbox (live `liboqs 0.16.0` suite & A11 fuzzer 110/110 verified on host) · Frontend `tsc --noEmit && vite build` clean
 
 ---
 
@@ -48,8 +48,16 @@ This file tracks what has been completed (with commit hashes) and any optional f
 - [x] **Phase 16: DocumentExtrasPanel (`A2`, `A3`, `A8`)** (`3cdd8bc`) — Receipts, archival seals, and broadcast addenda panel on `DocumentDetailPage`.
 - [x] **Phase 17: Comparative analysis paper** (`c2858d5`) — Added `docs/COMPARATIVE_ANALYSIS.md`.
 - [x] **Phase 18: Complete README** (`0ad2cc8`) — Updated `README.md` with full feature map, UI routes, CLI usage, and docs index.
+- [x] **Fix 1: Auth guards & real asymmetric signatures for A3/A8** (`bc99c8c`) — Added `get_current_user`/institution spoofing/hex checks on `POST /tlog/head-exchange`, `require("key.admin")` on `POST /tlog/simulations/{sim_id}/restore`, `_assert_doc_access` across `seals`/`receipts`/`inspector`/`addenda`, and real `KeyVault` `sign_single`/`verify_single` on `A3` policies/receipts and `A8` addenda. Updated `TransparencyLogPage` and `DocumentExtrasPanel`.
+- [x] **Fix 2: Live `liboqs 0.16.0` E2E test suite & ML-DSA-65 preference** (`09de7d3`) — Added `backend/tests/integration/test_liboqs_e2e.py` (auto-skips only if `liboqs.so` is absent) and updated `_get_unlocked_inst_sig_key` to prefer `ML-DSA-65` over classical fallback keys.
+- [x] **Fix 3: A2 `SLH-DSA-SHA2-128s` archival seal chain & verification** (`50c861b`) — Added `POST /api/v1/documents/{doc_id}/seals` (chained `SLH-DSA-SHA2-128s` seals with fail-closed `503`), `GET /api/v1/documents/{doc_id}/seals/verify` (`validate_chain`), UI controls in `DocumentExtrasPanel`, and `test_phase15_archival_seals.py`.
+- [x] **Fix 4: A11 22-operator adversarial fuzzer & live runner UI** (`d4e713b`) — Added `backend/app/services/fuzz_service.py`, `backend/app/routers/fuzz.py` (persisting runs to `fuzz_runs`), runner UI in `AssuranceLab.tsx`, and `test_phase16_fuzz_runner.py`. Verified **110/110 cells (`1000/1000`), 0 mutants accepted** against live `liboqs 0.16.0`.
 
 ---
 
 ## Remaining / External Post-Prototype Items
-All software phases in scope for the academic prototype are complete. External/production-only items (HSM/KMS custody, `HQC-192` naming in `liboqs`, live Cloudflare deployment credentials, external STH witnesses, and third-party audit) are tracked in `docs/FUTURE_WORK.md`.
+All core hardening and live-PQC fixes (Fixes 1–4) are complete. Remaining optional or external/production-only items are tracked in `docs/FUTURE_WORK.md`:
+- `HQC-192` algorithm name mapping for `liboqs 0.16.0` (profiles 4 `NONLATTICE` and 5 `CROSS_DUAL` currently fail closed because `liboqs 0.16.0` exposes `HQC-1/3/5`).
+- Full `A4` migration job execution, persisted `A5`/`A6` batch and selective-disclosure document flows, and live `E5` Cloudflare Worker CRUD deployment.
+- Production HSM/KMS custody, external STH witnesses, and third-party security audit.
+
