@@ -23,6 +23,7 @@ import {
   GitBranch,
   Shield,
   BarChart3,
+  Activity,
 } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
 
@@ -45,6 +46,8 @@ const MAIN_NAV: NavItem[] = [
   { to: '/admin/policy', label: 'Policy Center', icon: Shield, badge: 'A1' },
   { to: '/admin/institutions', label: 'Institutions', icon: Building2, badge: 'C1' },
   { to: '/admin/system', label: 'System Info', icon: Server, badge: 'C10' },
+  { to: '/advanced/benchmarks', label: 'Benchmarks', icon: Activity, badge: 'C11' },
+  { to: '/advanced/security-tests', label: 'Security Tests', icon: ShieldCheck, badge: 'C12' },
   { to: '/advanced/modes', label: 'Protection Modes', icon: Sliders, badge: 'E1' },
   { to: '/advanced/parameters', label: 'Parameter Lab', icon: BarChart3, badge: 'E2' },
   { to: '/advanced/risk', label: 'Risk & Mosca Lab', icon: Gauge, badge: 'A10' },

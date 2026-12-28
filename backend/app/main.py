@@ -100,6 +100,8 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
     from .routers import institutions as institutions_router
     from .routers import keys as keys_router
     from .routers import policy as policy_router
+    from .routers import benchmarks as benchmarks_router
+    from .routers import security_tests as security_tests_router
     from .routers import tlog as tlog_router
     from .routers import users as users_router
     from .routers import verify as verify_router
@@ -116,6 +118,8 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
     app.include_router(verify_router.router)
     app.include_router(policy_router.router)
     app.include_router(tlog_router.router)
+    app.include_router(benchmarks_router.router)
+    app.include_router(security_tests_router.router)
 
     app.add_middleware(
         CORSMiddleware,

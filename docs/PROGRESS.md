@@ -45,8 +45,8 @@ This file tracks what has been completed (with commit hashes) and what is still 
 - [x] **E2: Parameter Lab** — Interactive profile comparison page (`/advanced/parameters`) with Recharts overhead & security-rank bar charts and document-size overhead ratio table.
 
 ### Core & Testing
-- [ ] **C11: Benchmarks runner & UI** — API to run/store crypto benchmarks across enabled profiles + Recharts visualization page.
-- [ ] **C12: Security test / mutation runner & UI** — API to execute the 22-operator fuzz suite against live bundles + pass/fail report UI.
+- [x] **C11: Benchmarks runner & UI** — `benchmarks.py` router storing KEM/signature latency & overhead in `benchmark_runs` / `benchmark_results` + Recharts `BenchmarksPage` (`/advanced/benchmarks`).
+- [x] **C12: Security test / mutation runner & UI** — `security_tests.py` router executing 12 deterministic negative/tamper tests (`AD-28`, AEAD bit-flip/reorder/truncation, context separation, Merkle roots) + `SecurityTestsPage` (`/advanced/security-tests`).
 
 ### Advanced & Extension Features
 - [ ] **A2: Archival seals** — `SLH-DSA-SHA2-128s` seal creation, renewal, chain verification API + UI panel on document detail.
