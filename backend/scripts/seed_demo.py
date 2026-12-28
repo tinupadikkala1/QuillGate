@@ -140,6 +140,25 @@ async def seed(cfg: Settings | None = None, *, require_liboqs: bool = True) -> N
                         algorithm=alg,
                         passphrase=DEMO_KEY_PASS,
                     )
+            for purpose, alg in (("kem", "HQC-192"), ("sig", "SLH-DSA-SHA2-128s")):
+                pool = ek if purpose == "kem" else es
+                if alg not in pool:
+                    continue
+                exists = await db.fetch_one(
+                    "SELECT id FROM keys WHERE institution_id = ? AND purpose = ? AND algorithm = ? AND status = 'active'",
+                    (inst_id, purpose, alg),
+                )
+                if exists is None:
+                    await key_svc.generate_key(
+                        institution_id=inst_id,
+                        institution_slug=slug,
+                        owner_user_id=None,
+                        created_by_user_id=None,
+                        purpose=purpose,
+                        algorithm=alg,
+                        passphrase=DEMO_KEY_PASS,
+                        is_standby=True,
+                    )
 
         # Allow all ordered pairs among demo institutions
         admin_row = await db.fetch_one(

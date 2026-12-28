@@ -17,4 +17,4 @@ Every intentional or environmental deviation from [MASTER_SPEC_v1.1.0.md](../MAS
 |---|---|---|---|---|
 | 2026-12-23 | Environment | 1.5 | Node.js `v20.16.0` instead of `22.x LTS` | System Node version installed in workspace |
 | 2026-12-23 | Repo path | 2 | Root folder is `QuillGate/` instead of `pqdx/` | Existing git repository name |
-| 2026-12-23 | liboqs HQC | 5.0.2 | Profiles 4 & 5 (`NONLATTICE`, `CROSS_DUAL`) report unavailable under literal `HQC-192` | `liboqs 0.16.0` exposes `HQC-1/HQC-3/HQC-5` rather than `HQC-192`; per AD-17 we fail closed rather than silently aliasing |
+| 2026-12-28 | liboqs HQC | 5.0.2 | Logical `HQC-192` falls back to `liboqs 0.16.0` mechanism `HQC-3` (`hqc@161cd4f`) | `liboqs 0.16.0` replaced Round-4 `HQC-192` naming with NIST Category 3 `HQC-3` (`is_ind_cca=True`, `pk=4514`, `sk=4602`, `ct=8978`, `ss=32`). `keys.liboqs_name` records `"HQC-3"` explicitly; `scoring.py` keeps the spec's static `9042`-byte estimate so reference tests remain untouched. |

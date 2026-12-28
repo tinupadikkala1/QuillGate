@@ -187,6 +187,14 @@ async def _insert_new_policy(
             admin_key["id"],
         ),
     )
+    if new_pol.emergency_mode and not prev.emergency_mode:
+        await db.execute(
+            "UPDATE keys SET is_standby = 0 WHERE status = 'active' AND algorithm IN ('HQC-192', 'SLH-DSA-SHA2-128s')"
+        )
+    elif not new_pol.emergency_mode and prev.emergency_mode:
+        await db.execute(
+            "UPDATE keys SET is_standby = 1 WHERE status = 'active' AND algorithm IN ('HQC-192', 'SLH-DSA-SHA2-128s')"
+        )
     await audit.append(
         "policy.updated",
         actor_user_id=user["id"],

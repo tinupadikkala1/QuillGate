@@ -24,6 +24,7 @@ from .signing import (
     ctx_key_entry,
     ctx_manifest,
     ctx_record_header,
+    ctx_witness,
     verify_components,
     verify_single,
 )
@@ -344,6 +345,30 @@ def verify_package(registry: AlgorithmRegistry, ctx: VerifyContext) -> VerifyRep
     else:
         try:
             wrap = ctx.current_wrap
+            gen = int(wrap.get("generation", 1))
+            if gen < 1:
+                raise ValueError(f"invalid wrap generation: {gen}")
+            if gen == 1:
+                pkg_wraps = pkg.header.get("key_wraps") or []
+                matching_wrap = next(
+                    (
+                        pw
+                        for pw in pkg_wraps
+                        if pw.get("recipient_institution_id") == ctx.verifying_institution_id
+                    ),
+                    None,
+                )
+                if matching_wrap is None:
+                    raise ValueError("package header missing key_wrap entry for verifying institution")
+                for field_name in (
+                    "kem_key_ids",
+                    "kem_algorithms",
+                    "kem_ciphertexts_b64u",
+                    "wrap_nonce_b64u",
+                    "wrapped_dek_b64u",
+                ):
+                    if matching_wrap.get(field_name) != wrap.get(field_name):
+                        raise ValueError(f"package header key_wrap mismatch on {field_name}")
             wrap_profile = get_profile(int(wrap["profile_id"]))
             shared_secrets: list[bytes] = []
             cts = [b64u_decode(c) for c in wrap["kem_ciphertexts_b64u"]]

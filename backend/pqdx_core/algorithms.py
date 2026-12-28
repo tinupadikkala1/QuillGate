@@ -21,7 +21,7 @@ LIBOQS_CANDIDATES: dict[str, list[str]] = {
     "ML-DSA-44": ["ML-DSA-44"],
     "ML-DSA-65": ["ML-DSA-65"],
     "ML-DSA-87": ["ML-DSA-87"],
-    "HQC-192": ["HQC-192"],
+    "HQC-192": ["HQC-192", "HQC-3"],
     "SLH-DSA-SHA2-128s": ["SLH-DSA-SHA2-128s", "SLH_DSA_PURE_SHA2_128S"],
 }
 

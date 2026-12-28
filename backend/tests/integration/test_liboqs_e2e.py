@@ -77,10 +77,16 @@ async def test_live_liboqs_pqc_full_lifecycle(tmp_path: Path) -> None:
             all_b = [k["id"] for k in keys_b if k["status"] == "active" and k["purpose"] in ("kem", "sig")]
             assert (await client.post("/api/v1/keys/unlock", headers=hb, json={"key_ids": all_b, "passphrase": DEMO_KEY_PASS})).status_code == 200
 
-            # 1. Confirm profiles 1, 2, 3, 6, 7 are enabled live
+            # 1. Confirm all 7 profiles (including HQC-3 backed 4 & 5) are enabled live
             profs = {p["id"]: p for p in (await client.get("/api/v1/policy/profiles")).json()}
-            for pid in (1, 2, 3, 6, 7):
+            for pid in (1, 2, 3, 4, 5, 6, 7):
                 assert profs[pid]["enabled"] is True, f"profile {pid} unexpectedly disabled"
+
+            # Verify HQC-192 key explicitly records liboqs mechanism name HQC-3
+            hqc_b = [k for k in keys_b if k["algorithm"] == "HQC-192" and k["status"] == "active"]
+            assert len(hqc_b) == 1 and hqc_b[0]["is_standby"] is True
+            row_hqc = await app.state.db.fetch_one("SELECT liboqs_name FROM keys WHERE id = ?", (hqc_b[0]["id"],))
+            assert row_hqc is not None and row_hqc["liboqs_name"] == "HQC-3"
 
             # 2. Mosca risk gate blocks LATTICE (2) on 30-yr medical_report, allows HYBRID (3)
             up_m = await client.post(
@@ -175,8 +181,43 @@ async def test_live_liboqs_pqc_full_lifecycle(tmp_path: Path) -> None:
             tl = (await client.get("/api/v1/tlog/verify")).json()
             assert tl["ok"] is True and tl["signature_valid"] is True
 
-            # 8. C11 real PQ benchmarks run across all 5 enabled profiles
+            # 8. C11 real PQ benchmarks run across all 7 enabled profiles
             br = await client.post("/api/v1/benchmarks/run", headers=ph, json={"iterations": 2, "warmup": 0})
             assert br.status_code == 201, br.text
             bnames = {r["profile_name"] for r in br.json()["results"]}
-            assert {"CLASSICAL", "LATTICE", "HYBRID", "LATTICE_L1", "LATTICE_L5"}.issubset(bnames)
+            assert {"CLASSICAL", "LATTICE", "HYBRID", "NONLATTICE", "CROSS_DUAL", "LATTICE_L1", "LATTICE_L5"}.issubset(bnames)
+
+            # 9. A1 Lattice Emergency Mode activates standby HQC-192 (HQC-3) + SLH-DSA-SHA2-128s keys and runs Profiles 4 & 5
+            em = await client.post(
+                "/api/v1/policy/emergency/activate",
+                headers=ph,
+                json={"confirm_text": "ACTIVATE LATTICE EMERGENCY MODE", "reason": "Live HQC-3 failover test"},
+            )
+            assert em.status_code == 201, em.text
+            assert em.json()["emergency_mode"] is True and em.json()["allowed_profile_ids"] == [4, 5]
+            keys_b_after = (await client.get("/api/v1/keys/mine", headers=hb)).json()
+            assert [k for k in keys_b_after if k["algorithm"] == "HQC-192" and k["status"] == "active"][0]["is_standby"] is False
+
+            for pid, doc_type, years in [(4, "circular", 2), (5, "medical_report", 30)]:
+                payload = f"QuillGate emergency failover payload profile={pid}\n".encode() * 6
+                up = await client.post(
+                    "/api/v1/documents",
+                    headers=ha,
+                    files={"file": (f"em{pid}.txt", io.BytesIO(payload), "text/plain")},
+                    data={"title": f"Emergency Profile {pid}", "document_type": doc_type},
+                )
+                assert up.status_code == 201, up.text
+                did = up.json()["id"]
+                pr = await client.post(
+                    f"/api/v1/documents/{did}/prepare",
+                    headers=ha,
+                    json={"recipient_institution_ids": [inst_b], "profile_id": pid, "shelf_life_years": years},
+                )
+                assert pr.status_code == 200, f"profile {pid}: {pr.text}"
+                assert (await client.post(f"/api/v1/documents/{did}/send", headers=ha)).status_code == 200
+                assert (await client.post(f"/api/v1/documents/{did}/accept", headers=hb)).status_code == 200
+                vr = await client.post(f"/api/v1/documents/{did}/verify", headers=hb)
+                assert vr.status_code == 200 and vr.json()["overall"] == "verified", vr.text
+                dl = await client.get(f"/api/v1/documents/{did}/plaintext", headers=hb)
+                assert dl.status_code == 200 and dl.content == payload
+

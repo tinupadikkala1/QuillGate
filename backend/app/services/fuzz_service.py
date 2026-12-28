@@ -168,7 +168,7 @@ def _build_fixture(reg: AlgorithmRegistry, profile_id: int) -> dict[str, Any]:
         "kem_ciphertexts_b64u": [b64u_encode(c) for c in kem_cts],
         "wrap_nonce_b64u": b64u_encode(wrap_nonce),
         "wrapped_dek_b64u": b64u_encode(wrapped_dek),
-        "generation": 0,
+        "generation": 1,
     }
     header = {
         "manifest": manifest,
@@ -179,7 +179,7 @@ def _build_fixture(reg: AlgorithmRegistry, profile_id: int) -> dict[str, Any]:
         "record_header": None,
     }
     pkg = build_package(profile_id=profile_id, policy_version=1, header=header, payload=payload)
-    policy = Policy(version=1, effective_from="2025-01-01T00:00:00.000000Z", allowed_profile_ids=(1, 2, 3, 6, 7), default_profile_id=profile_id, min_rank=0, emergency_mode=False)
+    policy = Policy(version=1, effective_from="2025-01-01T00:00:00.000000Z", allowed_profile_ids=(1, 2, 3, 4, 5, 6, 7), default_profile_id=profile_id, min_rank=0, emergency_mode=False)
 
     # Offline bundle fixture for FZ-20..FZ-22
     sl_body = {"issued_at": "2026-06-01T00:00:00.000000Z", "valid_until": "2026-06-02T00:00:00.000000Z", "keys": [], "revoked_documents": []}
