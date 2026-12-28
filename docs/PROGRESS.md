@@ -3,7 +3,7 @@
 This file tracks what has been completed (with commit hashes) and any optional future work against `MASTER_SPEC_v1.1.0.md`.
 
 **Last updated:** 2026-12-28  
-**Current test status:** 171 backend tests passing live on `liboqs 0.16.0` (0 skipped) · Live 7-profile A11 fuzzer **154/154 (`1000/1000`, 0 accepted)** · Frontend `tsc --noEmit && vite build` clean
+**Current test status:** 172 backend tests passing live on `liboqs 0.16.0` (0 skipped) · Live 7-profile A11 fuzzer **154/154 (`1000/1000`, 0 accepted)** · Static audit **62 files / 0 blocking** · Frontend `tsc --noEmit && vite build` clean
 
 ---
 
@@ -55,12 +55,17 @@ This file tracks what has been completed (with commit hashes) and any optional f
 - [x] **`HQC-3` mapping (Profiles 4 & 5) & `verify.py` header wrap fix** (`57d6292`) — Mapped logical `HQC-192` to `liboqs 0.16.0` NIST Category 3 `HQC-3` (`hqc@161cd4f`, documented in `docs/DEVIATIONS.md`), seeded standby `HQC-192`/`SLH-DSA-SHA2-128s` keys, toggled `is_standby` on `A1` emergency mode, expanded `test_liboqs_e2e.py` to all 7 profiles + emergency failover, and fixed the missing `ctx_witness` import and `generation == 1` `pkg.header["key_wraps"]` integrity check caught by the live fuzzer (**154/154, `1000/1000`, 0 mutants accepted**).
 - [x] **Persisted & signed `A5` batches & `A6` selective disclosures** (`5345d65`) — Persisted and signed `batches` (`batch-header/v2`) and `structured_records`/`disclosure_exports` (`record-header/v2`) using unlocked institution keys (preferring `ML-DSA-65`), added `GET /batches/{id}`, `GET /disclosures`, and public `POST /disclosures/verify`, and updated `AdvancedStudioPage` + `test_phase10_advanced.py`.
 - [x] **`A4` live envelope re-wrap migration & inspector fix** (`ed469b5`) — Fixed `kem_algorithms_json` in `GET /documents/{id}/inspector`, implemented `POST /api/v1/migrations/rewrap` with witness signing, loaded `witness_chain` and fixed `generation > 1` `sender_for_kek` in `document_service.py`, added UI controls/history in `AdvancedStudioPage`, and verified live `CLASSICAL` → `HYBRID` migration + witness tamper rejection in `test_phase17_rewrap_migration.py`.
+- [x] **Local `witness_sig` co-signing of `tlog_sth`** (`4f6a851`) — Provisioned platform `witness_sig` key in `bootstrap_platform.py`, co-signed STHs (`sth-witness/v2`) in `key_service.py`, verified in `GET /tlog/sth` and `GET /tlog/verify` (plus `POST /tlog/sth/witness`), displayed *Local Witness Co-Sig* chip in `TransparencyLogPage`, and asserted live `ML-DSA-65` witness verification in `test_liboqs_e2e.py`.
+- [x] **Automated `A2` `SLH-DSA-SHA2-128s` seal renewal worker & scheduler** (`04d746c`) — Extracted shared `archival_seal_service.py`, added due-seal renewal + optional periodic loop (`MAINTENANCE_INTERVAL_SECONDS`) to `maintenance_worker.py` and `main.py`, surfaced `seals_renewed` on `SystemInfoPage`, and verified live renewal in `test_phase15_archival_seals.py`.
+- [x] **`KeyCustodyProvider` boundary & internal static security audit** (`9a26cd9`) — Added `KeyCustodyProvider` protocol / `LocalKeyfileCustody` (`key_custody.py`, `test_key_custody.py`), automated static hygiene checker (`backend/scripts/security_audit.py` — 62 files, 0 blocking findings), and `docs/INTERNAL_SECURITY_REVIEW.md`.
 
 ---
 
 ## Remaining / External Post-Prototype Items
-All software features and live-PQC hardening steps in scope for the academic prototype (including all 7 profiles `1–7`, `A1`–`A11`, `C1`–`C13`, `E1`–`E4`) are complete and verified live on `liboqs 0.16.0`. Remaining external/production-only items are tracked in `docs/FUTURE_WORK.md`:
-- Live `E5` Cloudflare Worker + R2/D1 deployment credentials and automated sync tests (scaffold is in `cloud/worker/`).
-- Revisit literal `HQC-192` naming once NIST finalizes HQC parameter sizes.
-- Production HSM/KMS custody, external STH witnesses, scheduled renewal worker, and third-party cryptographic audit.
+Everything implementable locally in this academic prototype is complete and verified live on `liboqs 0.16.0`. Only external infrastructure/hardware/third-party items remain in `docs/FUTURE_WORK.md`:
+- Live `E5` Cloudflare Worker + R2 / D1 database deployment and sync tests (deferred; scaffold is in `cloud/worker/`).
+- Physical HSM / PKCS#11 / cloud KMS hardware behind `KeyCustodyProvider`.
+- External third-party witness hosts for multi-org `tlog_sth` co-signing (separate from the local prototype `witness_sig` key).
+- Literal `HQC-192` naming once NIST finalizes HQC parameter sizes.
+- Independent third-party cryptographic review, constant-time auditing, and side-channel testing.
 
