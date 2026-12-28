@@ -197,3 +197,79 @@ async def verify_tlog(
         "signature_valid": sig_ok,
         "reason": reason,
     }
+
+
+@router.get("/head-exchange")
+async def list_head_exchanges(
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    rows = await db.fetch_all(
+        "SELECT id, institution_id, tree_size, root_hash_hex, sth_timestamp, posted_at "
+        "FROM tlog_head_exchange ORDER BY posted_at DESC LIMIT 50"
+    )
+    return {"items": rows, "total": len(rows)}
+
+
+@router.post("/head-exchange", status_code=201)
+async def record_head_exchange(
+    body: dict[str, Any],
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    from ..core.clock import utc_now_iso
+    from ..core.ids import new_id
+
+    inst_id = str(body.get("institution_id") or PLATFORM_INST_ID)
+    sth = await db.fetch_one("SELECT * FROM tlog_sth ORDER BY tree_size DESC LIMIT 1")
+    if sth is None:
+        raise ApiError("NOT_FOUND", "No STH available for gossip exchange.")
+    observed_size = int(body.get("tree_size", sth["tree_size"]))
+    observed_root = str(body.get("root_hash_hex", sth["root_hash_hex"]))
+    fork_detected = observed_size == int(sth["tree_size"]) and observed_root != sth["root_hash_hex"]
+    hid = new_id()
+    now = utc_now_iso()
+    existing = await db.fetch_one(
+        "SELECT id FROM tlog_head_exchange WHERE institution_id = ? AND tree_size = ?",
+        (inst_id, observed_size),
+    )
+    if existing is None:
+        await db.execute(
+            "INSERT INTO tlog_head_exchange (id, institution_id, tree_size, root_hash_hex, sth_timestamp, sth_signature_b64u, posted_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (hid, inst_id, observed_size, observed_root, sth["timestamp"], sth["signature_b64u"], now),
+        )
+    else:
+        hid = existing["id"]
+    if fork_detected:
+        await db.execute(
+            "INSERT INTO alerts (id, institution_id, severity, kind, message, detail_json, created_at) "
+            "VALUES (?, NULL, 'critical', 'TLOG_INCONSISTENCY', ?, ?, ?)",
+            (
+                new_id(),
+                f"Split-view fork detected at tree_size={observed_size}.",
+                json.dumps({"observed_root": observed_root, "platform_root": sth["root_hash_hex"]}),
+                now,
+            ),
+        )
+    return {
+        "id": hid,
+        "tree_size": observed_size,
+        "observed_root_hex": observed_root,
+        "platform_root_hex": sth["root_hash_hex"],
+        "fork_detected": fork_detected,
+        "verdict": "FORK_DETECTED" if fork_detected else "CONSISTENT",
+    }
+
+
+@router.post("/simulations/{sim_id}/restore")
+async def restore_simulation(
+    sim_id: str,
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    from ..core.clock import utc_now_iso
+
+    row = await db.fetch_one("SELECT id, restored_at FROM attack_simulations WHERE id = ?", (sim_id,))
+    if row is None:
+        raise ApiError("NOT_FOUND", "Simulation record not found.")
+    now = row["restored_at"] or utc_now_iso()
+    await db.execute("UPDATE attack_simulations SET restored_at = ? WHERE id = ?", (now, sim_id))
+    return {"id": sim_id, "restored_at": now}
