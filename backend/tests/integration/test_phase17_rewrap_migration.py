@@ -78,12 +78,13 @@ async def test_a4_inspector_and_fail_closed_fallback(tmp_path: Path) -> None:
             assert (await client.post(f"/api/v1/documents/{did}/prepare", headers=ha, json={"recipient_institution_ids": [inst_b], "profile_id": 1, "shelf_life_years": 2})).status_code == 200
             assert (await client.post(f"/api/v1/documents/{did}/send", headers=ha)).status_code == 200
 
-            # Inspector now returns valid key_wraps using kem_algorithms_json
+            # Inspector now returns valid key_wraps using kem_algorithms_json (recipient + A8 sender copy)
             insp = await client.get(f"/api/v1/documents/{did}/inspector", headers=hb)
             assert insp.status_code == 200, insp.text
-            assert len(insp.json()["key_wraps"]) == 1
-            assert insp.json()["key_wraps"][0]["generation"] == 1
-            assert insp.json()["key_wraps"][0]["algorithms"] == ["X25519"]
+            recip_wraps = [w for w in insp.json()["key_wraps"] if not w.get("is_sender_copy")]
+            assert len(recip_wraps) == 1
+            assert recip_wraps[0]["generation"] == 1
+            assert recip_wraps[0]["algorithms"] == ["X25519"]
 
             # Target profile 2 fails closed without liboqs
             unavail = await client.post("/api/v1/migrations/rewrap", headers=hb, json={"document_ids": [did], "target_profile_id": 2})
@@ -136,12 +137,13 @@ async def test_a4_live_rewrap_classical_to_hybrid_and_tamper(tmp_path: Path) -> 
             assert mj["items"][0]["generation"] == 2
             assert mj["items"][0]["witness_algorithms"] == ["ECDSA-P256", "ML-DSA-65"]
 
-            # Inspector displays both generations + witness signatures
+            # Inspector displays both recipient generations + witness signatures (plus A8 sender copy)
             insp = (await client.get(f"/api/v1/documents/{did}/inspector", headers=hb)).json()
-            assert len(insp["key_wraps"]) == 2
-            assert insp["key_wraps"][0]["generation"] == 1 and insp["key_wraps"][0]["is_current"] is False
-            assert insp["key_wraps"][1]["generation"] == 2 and insp["key_wraps"][1]["is_current"] is True
-            assert insp["key_wraps"][1]["algorithms"] == ["X25519", "ML-KEM-768"]
+            recip_wraps = [w for w in insp["key_wraps"] if not w.get("is_sender_copy")]
+            assert len(recip_wraps) == 2
+            assert recip_wraps[0]["generation"] == 1 and recip_wraps[0]["is_current"] is False
+            assert recip_wraps[1]["generation"] == 2 and recip_wraps[1]["is_current"] is True
+            assert recip_wraps[1]["algorithms"] == ["X25519", "ML-KEM-768"]
             assert any(s["kind"] == "witness" and s["algorithm"] == "ML-DSA-65" for s in insp["signatures"])
 
             # Verify & decrypt still succeed with gen 2 wrap and verified witness chain

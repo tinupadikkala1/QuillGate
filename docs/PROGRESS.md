@@ -3,7 +3,7 @@
 This file tracks what has been completed (with commit hashes) and any optional future work against `MASTER_SPEC_v1.1.0.md`.
 
 **Last updated:** 2026-12-28  
-**Current test status:** 172 backend tests passing live on `liboqs 0.16.0` (0 skipped) · Live 7-profile A11 fuzzer **154/154 (`1000/1000`, 0 accepted)** · Static audit **62 files / 0 blocking** · Frontend `tsc --noEmit && vite build` clean
+**Current test status:** 175 backend tests passing live on `liboqs 0.16.0` (0 skipped) · Live 7-profile A11 fuzzer **154/154 (`1000/1000`, 0 accepted)** · Static audit **62 files / 0 blocking** · Frontend `tsc --noEmit && vite build` clean
 
 ---
 
@@ -63,7 +63,7 @@ This file tracks what has been completed (with commit hashes) and any optional f
 - [x] **`A8` sender-copy wrap & add recipient post-send** (`7b446d9`) — Stored `is_sender_copy=1` DEK wraps during `send_document`, loaded `recipient_addenda` into `VerifyContext.addenda` (`document_service.py`), allowed signed-addendum wraps in `verify.py` (`via_addendum`), added `POST /api/v1/documents/{doc_id}/recipients/add` (`advanced.py`), and verified live `HYBRID` post-send delivery + tamper rejection in `test_phase18_a8_post_send.py`.
 - [x] **`A5` bulk encrypted-document Merkle batch dispatch** (`e8d0109`) — Added `POST /api/v1/batches/dispatch` (`advanced.py`) taking uploaded drafts, signing one Merkle root (`batch-header/v2`) across all manifests, encrypting and embedding `batch_proof` inside each `.pqdx`, and verified live `HYBRID` 3-doc dispatch + `CHK-08` batch verification in `test_phase19_a5_batch_dispatch.py`.
 - [x] **`A3` interactive `t-of-n` officer co-signing workflow** (`1dfdc09`) — Enforced active `approval_policies` in `prepare_document` (`status='AWAITING_APPROVAL'`), added `GET /api/v1/documents/{doc_id}/approvals` and `POST /api/v1/documents/{doc_id}/approvals/sign` requiring dedicated `officer_sig` keys (`advanced.py`), allowed `platform_admin` to target an institution when creating approval policies, embedded flat `cosignatures` entries in `pkg.header` during `send_document` (`document_service.py`), and verified live `2-of-3` `HYBRID` co-signing + duplicate rejection + `CHK-09` pass in `test_phase20_a3_cosign.py`.
-- [x] **`D1` one-click live Demo Center scenarios** — Wired `DemoCenterPage.tsx` to live backend endpoints (`/policy/current`, `/tlog/verify`, `/public/trust-anchor`, `/migrations`, `/batches`, `/disclosures`, `POST /security/run`, `POST /assurance/fuzz/run`) with per-card live runners, a **Run All 6 Live Checks** action, inline pass/fail summaries, and clean `tsc --noEmit && vite build`.
+- [x] **`D1` one-click live Demo Center scenarios** (`371ce91`) — Wired `DemoCenterPage.tsx` to live backend endpoints (`/policy/current`, `/tlog/verify`, `/public/trust-anchor`, `/migrations`, `/batches`, `/disclosures`, `POST /security/run`, `POST /assurance/fuzz/run`) with per-card live runners, a **Run All 6 Live Checks** action, inline pass/fail summaries, and clean `tsc --noEmit && vite build`.
 
 ---
 
