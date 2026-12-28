@@ -478,3 +478,30 @@ def build_cyclonedx_16_cbom(
 
 def cbom_digest_hex(cbom: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical_json(cbom)).hexdigest()
+
+
+def validate_cyclonedx_16_cbom(cbom: Mapping[str, Any]) -> tuple[bool, list[str]]:
+    """Validate a CBOM dict offline against the vendored official CycloneDX v1.6 JSON Schema."""
+    import json
+    from pathlib import Path
+
+    from jsonschema import Draft7Validator
+    from referencing import Registry, Resource
+
+    schema_dir = Path(__file__).resolve().parents[1] / "app" / "schemas"
+    bom_schema = json.loads((schema_dir / "bom-1.6.schema.json").read_text(encoding="utf-8"))
+    spdx_schema = json.loads((schema_dir / "spdx.schema.json").read_text(encoding="utf-8"))
+    jsf_schema = json.loads((schema_dir / "jsf-0.82.schema.json").read_text(encoding="utf-8"))
+    registry = Registry().with_resources(
+        [
+            ("spdx.schema.json", Resource.from_contents(spdx_schema)),
+            ("http://cyclonedx.org/schema/spdx.schema.json", Resource.from_contents(spdx_schema)),
+            ("jsf-0.82.schema.json", Resource.from_contents(jsf_schema)),
+            ("http://cyclonedx.org/schema/jsf-0.82.schema.json", Resource.from_contents(jsf_schema)),
+            ("http://cyclonedx.org/schema/bom-1.6.schema.json", Resource.from_contents(bom_schema)),
+        ]
+    )
+    validator = Draft7Validator(bom_schema, registry=registry)
+    errors = [f"{'.'.join(str(p) for p in e.path) or '<root>'}: {e.message}" for e in validator.iter_errors(dict(cbom))]
+    return (len(errors) == 0), errors
+

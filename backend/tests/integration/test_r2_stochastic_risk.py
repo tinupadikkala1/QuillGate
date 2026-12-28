@@ -107,6 +107,9 @@ async def test_r2_endpoints_cbom_and_scanner(tmp_path: Path) -> None:
             doc = cb.json()["cbom"]
             assert doc["bomFormat"] == "CycloneDX" and doc["specVersion"] == "1.6"
             assert len(doc["components"]) > 0 and len(cb.json()["sha256_hex"]) == 64
+            from pqdx_core.stochastic_risk import validate_cyclonedx_16_cbom
+            ok_cbom, errs_cbom = validate_cyclonedx_16_cbom(doc)
+            assert ok_cbom, f"Portfolio CBOM failed CycloneDX 1.6 schema: {errs_cbom}"
 
             # AST/regex scanner flags RSA & MD5, ignores clean snippet
             vuln = b"import hashlib\nkey = rsa.generate_private_key()\nh = hashlib.md5(b'x')\n"
@@ -119,6 +122,8 @@ async def test_r2_endpoints_cbom_and_scanner(tmp_path: Path) -> None:
             found_algs = {f["algorithm"] for f in sc.json()["findings"]}
             assert {"RSA", "MD5"} <= found_algs
             assert sc.json()["cyclonedx_cbom"]["specVersion"] == "1.6"
+            ok_scan, errs_scan = validate_cyclonedx_16_cbom(sc.json()["cyclonedx_cbom"])
+            assert ok_scan, f"Scanner CBOM failed CycloneDX 1.6 schema: {errs_scan}"
 
             clean = b"import hashlib\nh = hashlib.sha256(b'ok')\n"
             sc_clean = await client.post(
