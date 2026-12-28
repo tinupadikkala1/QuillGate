@@ -61,11 +61,11 @@ This file tracks what has been completed (with commit hashes) and any optional f
 
 ---
 
-## Remaining / External Post-Prototype Items
-Everything implementable locally in this academic prototype is complete and verified live on `liboqs 0.16.0`. Only external infrastructure/hardware/third-party items remain in `docs/FUTURE_WORK.md`:
-- Live `E5` Cloudflare Worker + R2 / D1 database deployment and sync tests (deferred; scaffold is in `cloud/worker/`).
-- Physical HSM / PKCS#11 / cloud KMS hardware behind `KeyCustodyProvider`.
-- External third-party witness hosts for multi-org `tlog_sth` co-signing (separate from the local prototype `witness_sig` key).
-- Literal `HQC-192` naming once NIST finalizes HQC parameter sizes.
-- Independent third-party cryptographic review, constant-time auditing, and side-channel testing.
+## Remaining / Not Feasible for Academic Prototype
+Everything implementable locally in this academic prototype is complete and verified live on `liboqs 0.16.0`. Remaining items in `docs/FUTURE_WORK.md`:
+- Live `E5` Cloudflare Worker + R2 / D1 database deployment and sync tests (*deferred*; scaffold is in `cloud/worker/`).
+- Physical HSM / PKCS#11 / cloud KMS hardware behind `KeyCustodyProvider` — *not feasible / not required for prototype*.
+- External third-party witness hosts for multi-org `tlog_sth` co-signing — *not feasible / not required for prototype* (local prototype `witness_sig` key already implemented).
+- Literal `HQC-192` naming — *not feasible locally* (upstream NIST / `liboqs` dependency; mapped to `HQC-3`).
+- Independent third-party cryptographic review, constant-time auditing, and side-channel testing — *not feasible / not required for prototype*.
 

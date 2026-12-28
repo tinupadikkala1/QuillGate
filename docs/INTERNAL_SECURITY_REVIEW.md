@@ -31,8 +31,10 @@ All six `db.execute` / `fetch_one` / `fetch_all` f-strings compose static clause
 - **22-Operator Adversarial Fuzzer (`A11`, `seed=42`):** `154/154` cells passing (`compliance_permille: 1000`), `294` mutants / `0` accepted after closing the `generation == 1` `pkg.header["key_wraps"]` verification gap and missing `ctx_witness` import in `verify.py` (`57d6292`).
 - **Known style debt:** `ruff check` reports `845` pre-existing style/line-length items across the repository (mostly `E501` line length in older files); not treated as security defects and left untouched to keep diffs focused.
 
-## 3. Items Still Requiring External / Production Work
-- Physical HSM / PKCS#11 / KMS key custody (interface prepared in `backend/app/services/key_custody.py`).
-- Independent external third-party witness hosts for `tlog_sth` (currently a separate local `witness_sig` key co-signs STHs; not independent of platform compromise).
-- Live Cloudflare Worker / R2 / D1 database deployment (`E5`).
-- Independent third-party cryptographic review, constant-time verification, and side-channel testing.
+## 3. Not Feasible / Not Required for Academic Prototype
+These items are intentionally out of scope for this academic prototype and would only apply to regulated production deployments:
+- **Physical HSM / PKCS#11 / KMS key custody** — *Not feasible / not required* (cost and incomplete commercial KMS PQC coverage; interface prepared in `backend/app/services/key_custody.py`).
+- **Independent external third-party witness hosts for `tlog_sth`** — *Not feasible / not required* (requires separate independent organizations; a separate local `witness_sig` key currently co-signs STHs).
+- **Literal `HQC-192` naming** — *Not feasible locally* (upstream NIST / `liboqs 0.16.0` naming dependency; mapped to `HQC-3` and documented in `docs/DEVIATIONS.md`).
+- **Independent third-party cryptographic review, constant-time verification, and side-channel testing** — *Not feasible / not required* (costly external engagement; replaced for prototype purposes by automated internal checks and `A11` fuzzing).
+- **Live Cloudflare Worker / R2 / D1 database deployment (`E5`)** — *Deferred* (requires external account/database setup; scaffold lives in `cloud/worker/`).
