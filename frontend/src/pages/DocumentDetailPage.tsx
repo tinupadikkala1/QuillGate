@@ -5,6 +5,7 @@ import { CheckCircle2, XCircle, ShieldCheck, Download, Ban } from 'lucide-react'
 import { useAuth } from '../auth/AuthContext';
 import { API_BASE } from '../api/client';
 import { ProfileChip, StatusChip } from '../components/ui/Chip';
+import { DocumentExtrasPanel } from '../components/DocumentExtrasPanel';
 
 interface CheckItem {
   id: string;
@@ -245,6 +246,8 @@ export function DocumentDetailPage() {
           </div>
         </div>
       )}
+
+      <DocumentExtrasPanel docId={doc.id} myRole={doc.my_role} />
 
       {showRevoke && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
