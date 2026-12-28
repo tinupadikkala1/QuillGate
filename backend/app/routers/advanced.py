@@ -1,13 +1,16 @@
 """backend/app/routers/advanced.py - endpoints for A2-A8, E4 chunk explorer, and E5 cloud status."""
 import json
+import os
 import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 from pqdx_core.algorithms import AlgorithmRegistry
 from pqdx_core.batch import build_batch_header, build_batch_proofs, header_bytes
-from pqdx_core.canonical import b64u_decode, canonical_json, lp, sha256, u32
+from pqdx_core.canonical import b64u_decode, b64u_encode, canonical_json, lp, sha256, u32
+from pqdx_core.envelope_core import derive_kek, unwrap_dek, wrap_dek
 from pqdx_core.evidence import evidence_hash_hex, seal_hash_hex, snapshot_hash_hex, validate_chain
+from pqdx_core.profiles import get_profile, is_profile_enabled
 from pqdx_core.redaction import build_record, build_revealed_entries, verify_revealed_entries
 from pqdx_core.signing import (
     ctx_addendum,
@@ -16,6 +19,8 @@ from pqdx_core.signing import (
     ctx_receipt,
     ctx_record_header,
     ctx_seal,
+    ctx_witness,
+    sign_components,
     sign_single,
     verify_single,
 )
@@ -633,12 +638,12 @@ async def inspect_document_envelope(
 ) -> dict[str, Any]:
     doc = await _assert_doc_access(db, doc_id, user)
     wraps = await db.fetch_all(
-        "SELECT id, recipient_institution_id, is_sender_copy, profile_id, algorithm_list_json, "
-        "wrap_nonce_b64u, is_current, created_at FROM key_wraps WHERE document_id = ? ORDER BY created_at ASC",
+        "SELECT id, recipient_institution_id, is_sender_copy, generation, profile_id, kem_algorithms_json, "
+        "wrap_nonce_b64u, is_current, migration_id, created_at FROM key_wraps WHERE document_id = ? ORDER BY generation ASC, created_at ASC",
         (doc_id,),
     )
     sigs = await db.fetch_all(
-        "SELECT id, kind, signer_institution_id, component_index, algorithm, key_id, signed_message_hash_hex, created_at "
+        "SELECT id, kind, signer_institution_id, component_index, algorithm, key_id, signed_message_hash_hex, migration_id, created_at "
         "FROM document_signatures WHERE document_id = ? ORDER BY kind ASC, component_index ASC",
         (doc_id,),
     )
@@ -673,11 +678,27 @@ async def inspect_document_envelope(
         "package_size_bytes": doc["package_size_bytes"],
         "chunks": chunks,
         "key_wraps": [
-            {**w, "algorithms": json.loads(w["algorithm_list_json"]), "is_current": bool(w["is_current"])}
+            {
+                "id": w["id"],
+                "recipient_institution_id": w["recipient_institution_id"],
+                "is_sender_copy": bool(w["is_sender_copy"]),
+                "generation": int(w["generation"]),
+                "profile_id": int(w["profile_id"]),
+                "algorithms": json.loads(w["kem_algorithms_json"]),
+                "wrap_nonce_b64u": w["wrap_nonce_b64u"],
+                "is_current": bool(w["is_current"]),
+                "migration_id": w["migration_id"],
+                "created_at": w["created_at"],
+            }
             for w in wraps
         ],
         "signatures": sigs,
     }
+
+
+class RewrapMigrationIn(Base):
+    document_ids: list[str] = Field(min_length=1, max_length=25)
+    target_profile_id: int = Field(ge=1, le=7)
 
 
 @router.get("/migrations")
@@ -691,6 +712,273 @@ async def list_migrations(
         (user["institution_id"],),
     )
     return {"items": rows, "total": len(rows)}
+
+
+@router.post("/migrations/rewrap", status_code=201)
+async def run_rewrap_migration(
+    body: RewrapMigrationIn,
+    user: dict[str, Any] = Depends(require("doc.recipient_actions")),
+    db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
+    vault: KeyVault = Depends(get_vault),
+    audit: AuditService = Depends(get_audit),
+) -> dict[str, Any]:
+    enabled, reason = is_profile_enabled(body.target_profile_id, reg.enabled_kem_names(), reg.enabled_sig_names())
+    if not enabled:
+        raise ApiError("PROFILE_NOT_AVAILABLE", reason or f"Profile {body.target_profile_id} is not available.")
+    target_prof = get_profile(body.target_profile_id)
+    inst_id = user["institution_id"]
+
+    # Resolve recipient's target KEM public keys (in profile component order)
+    target_kem_ids: list[str] = []
+    target_kem_pks: list[bytes] = []
+    for kalg in target_prof.kem:
+        kr = await db.fetch_one(
+            "SELECT id, public_key_b64u FROM keys WHERE institution_id = ? AND purpose = 'kem' "
+            "AND algorithm = ? AND status = 'active' ORDER BY created_at DESC LIMIT 1",
+            (inst_id, kalg),
+        )
+        if kr is None:
+            raise ApiError("NO_RECIPIENT_KEY", f"Missing active {kalg} KEM key for your institution.")
+        target_kem_ids.append(kr["id"])
+        target_kem_pks.append(b64u_decode(kr["public_key_b64u"]))
+
+    # Resolve & verify unlocked witness signing keys for target profile
+    witness_secrets: list[tuple[str, bytes]] = []
+    locked_kids: list[str] = []
+    for salg in target_prof.sig:
+        sr = await db.fetch_one(
+            "SELECT id FROM keys WHERE institution_id = ? AND purpose = 'sig' "
+            "AND algorithm = ? AND status = 'active' ORDER BY created_at DESC LIMIT 1",
+            (inst_id, salg),
+        )
+        if sr is None:
+            raise ApiError("NO_SIGNING_KEY", f"Missing active {salg} signing key for your institution.")
+        try:
+            witness_secrets.append((sr["id"], vault.get_secret(user["id"], sr["id"])))
+        except KeyLockedError:
+            locked_kids.append(sr["id"])
+    if locked_kids:
+        raise KeyLockedError(locked_kids)
+
+    mig_id = new_id()
+    started_at = utc_now_iso()
+    unique_doc_ids = list(dict.fromkeys(body.document_ids))
+    await db.execute(
+        "INSERT INTO envelope_migrations (id, institution_id, started_by_user_id, mode, target_profile_id, "
+        "status, started_at, document_count) VALUES (?, ?, ?, 'rewrap', ?, 'RUNNING', ?, ?)",
+        (mig_id, inst_id, user["id"], body.target_profile_id, started_at, len(unique_doc_ids)),
+    )
+
+    witness_bodies: dict[str, dict[str, Any]] = {}
+    item_results: list[dict[str, Any]] = []
+    done_n = 0
+    failed_n = 0
+    total_ms = 0.0
+    total_bytes = 0
+
+    for doc_id in unique_doc_ids:
+        t0 = time.perf_counter()
+        doc = await db.fetch_one("SELECT * FROM documents WHERE id = ?", (doc_id,))
+        if doc is None or doc["status"] != "SENT":
+            item_results.append({"document_id": doc_id, "status": "SKIPPED", "error_code": "NOT_FOUND_OR_NOT_SENT"})
+            continue
+        old_wrap = await db.fetch_one(
+            "SELECT * FROM key_wraps WHERE document_id = ? AND recipient_institution_id = ? "
+            "AND is_sender_copy = 0 AND is_current = 1",
+            (doc_id, inst_id),
+        )
+        if old_wrap is None:
+            item_results.append({"document_id": doc_id, "status": "SKIPPED", "error_code": "NO_CURRENT_WRAP"})
+            continue
+        old_prof_id = int(old_wrap["profile_id"])
+        if old_prof_id == body.target_profile_id:
+            item_results.append({"document_id": doc_id, "status": "SKIPPED", "error_code": "ALREADY_AT_TARGET_PROFILE"})
+            continue
+
+        try:
+            old_prof = get_profile(old_prof_id)
+            old_gen = int(old_wrap["generation"])
+            old_kem_ids: list[str] = json.loads(old_wrap["kem_key_ids_json"])
+            old_cts = [b64u_decode(c) for c in json.loads(old_wrap["kem_ciphertexts_json"])]
+            old_sks: list[bytes] = []
+            old_pks: list[bytes] = []
+            old_locked: list[str] = []
+            for kid in old_kem_ids:
+                krow = await db.fetch_one("SELECT public_key_b64u FROM keys WHERE id = ?", (kid,))
+                if krow is None:
+                    raise ApiError("KEY_NOT_USABLE", f"Old wrap key {kid} not found.")
+                old_pks.append(b64u_decode(krow["public_key_b64u"]))
+                try:
+                    old_sks.append(vault.get_secret(user["id"], kid))
+                except KeyLockedError:
+                    old_locked.append(kid)
+            if old_locked:
+                raise KeyLockedError(old_locked)
+
+            # Unwrap existing DEK without touching encrypted payload chunks
+            old_sss = [reg.get_kem(old_prof.kem[i]).decaps(old_sks[i], old_cts[i]) for i in range(len(old_prof.kem))]
+            old_sender_for_kek = inst_id if old_gen > 1 else doc["sender_institution_id"]
+            old_kek = derive_kek(old_sss, old_prof.name, doc_id, old_sender_for_kek, inst_id, old_kem_ids[0], old_cts, old_pks)
+            dek = unwrap_dek(
+                old_kek,
+                b64u_decode(old_wrap["wrapped_dek_b64u"]),
+                doc_id,
+                inst_id,
+                b64u_decode(old_wrap["wrap_nonce_b64u"]),
+            )
+
+            # Re-wrap DEK under target profile KEM keys (verify.py uses recipient inst_id as sender for gen > 1)
+            new_cts: list[bytes] = []
+            new_sss: list[bytes] = []
+            for i, kalg in enumerate(target_prof.kem):
+                ct, ss = reg.get_kem(kalg).encaps(target_kem_pks[i])
+                new_cts.append(ct)
+                new_sss.append(ss)
+            new_kek = derive_kek(new_sss, target_prof.name, doc_id, inst_id, inst_id, target_kem_ids[0], new_cts, target_kem_pks)
+            new_nonce = os.urandom(12)
+            new_wdek = wrap_dek(new_kek, dek, doc_id, inst_id, new_nonce)
+            new_gen = old_gen + 1
+            new_wrap_id = new_id()
+            new_wdek_b64u = b64u_encode(new_wdek)
+            now = utc_now_iso()
+
+            w_body = {
+                "v": 2,
+                "doc_id": doc_id,
+                "migration_id": mig_id,
+                "old_profile_id": old_prof_id,
+                "target_profile_id": body.target_profile_id,
+                "generation": new_gen,
+                "old_wrap_hash_hex": sha256(old_wrap["wrapped_dek_b64u"].encode("utf-8")).hex(),
+                "new_wrap_hash_hex": sha256(new_wdek_b64u.encode("utf-8")).hex(),
+                "migrated_at": now,
+            }
+            w_bytes = canonical_json(w_body)
+            w_msg_hash = sha256(w_bytes).hex()
+            w_comps = sign_components(
+                reg,
+                target_prof,
+                witness_secrets,
+                b"witness/v2",
+                ctx_witness(target_prof.id, doc_id, new_gen),
+                w_bytes,
+            )
+
+            elapsed_ms = round((time.perf_counter() - t0) * 1000, 3)
+            b_proc = len(new_wdek) + sum(len(c) for c in new_cts)
+            stmts: list[Stmt] = [
+                Stmt("UPDATE key_wraps SET is_current = 0 WHERE id = ?", (old_wrap["id"],)),
+                Stmt(
+                    "INSERT INTO key_wraps (id, document_id, recipient_institution_id, is_sender_copy, generation, "
+                    "profile_id, kem_key_ids_json, kem_algorithms_json, kem_ciphertexts_json, wrap_nonce_b64u, "
+                    "wrapped_dek_b64u, is_current, migration_id, created_at) "
+                    "VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                    (
+                        new_wrap_id,
+                        doc_id,
+                        inst_id,
+                        new_gen,
+                        body.target_profile_id,
+                        json.dumps(target_kem_ids),
+                        json.dumps(list(target_prof.kem)),
+                        json.dumps([b64u_encode(c) for c in new_cts]),
+                        b64u_encode(new_nonce),
+                        new_wdek_b64u,
+                        mig_id,
+                        now,
+                    ),
+                ),
+                Stmt(
+                    "INSERT INTO envelope_migration_items (id, migration_id, document_id, old_wrap_id, new_wrap_id, "
+                    "status, elapsed_ms, bytes_processed) VALUES (?, ?, ?, ?, ?, 'DONE', ?, ?)",
+                    (new_id(), mig_id, doc_id, old_wrap["id"], new_wrap_id, elapsed_ms, b_proc),
+                ),
+            ]
+            for c in w_comps:
+                stmts.append(
+                    Stmt(
+                        "INSERT INTO document_signatures (id, document_id, kind, signer_institution_id, signer_user_id, "
+                        "component_index, algorithm, key_id, signature_b64u, signed_message_hash_hex, migration_id, created_at) "
+                        "VALUES (?, ?, 'witness', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            new_id(),
+                            doc_id,
+                            inst_id,
+                            user["id"],
+                            c.component_index,
+                            c.algorithm,
+                            c.key_id,
+                            c.signature_b64u,
+                            w_msg_hash,
+                            mig_id,
+                            now,
+                        ),
+                    )
+                )
+            await db.batch(stmts)
+            witness_bodies[doc_id] = w_body
+            done_n += 1
+            total_ms = round(total_ms + elapsed_ms, 3)
+            total_bytes += b_proc
+            item_results.append(
+                {
+                    "document_id": doc_id,
+                    "status": "DONE",
+                    "old_profile_id": old_prof_id,
+                    "target_profile_id": body.target_profile_id,
+                    "generation": new_gen,
+                    "new_wrap_id": new_wrap_id,
+                    "elapsed_ms": elapsed_ms,
+                    "bytes_processed": b_proc,
+                    "witness_algorithms": [c.algorithm for c in w_comps],
+                }
+            )
+        except ApiError as exc:
+            failed_n += 1
+            await db.execute(
+                "INSERT INTO envelope_migration_items (id, migration_id, document_id, old_wrap_id, status, error_code) "
+                "VALUES (?, ?, ?, ?, 'FAILED', ?)",
+                (new_id(), mig_id, doc_id, old_wrap["id"], exc.code),
+            )
+            item_results.append({"document_id": doc_id, "status": "FAILED", "error_code": exc.code, "detail": exc.message})
+
+    final_status = "COMPLETED" if (done_n > 0 and failed_n == 0) else ("PARTIAL" if done_n > 0 else "FAILED")
+    finished_at = utc_now_iso()
+    report_obj = {"witness_bodies": witness_bodies, "items": item_results}
+    await db.execute(
+        "UPDATE envelope_migrations SET status = ?, finished_at = ?, total_ms = ?, total_bytes = ?, report_json = ? "
+        "WHERE id = ?",
+        (final_status, finished_at, total_ms, total_bytes, json.dumps(report_obj), mig_id),
+    )
+    await audit.append(
+        "envelope.migrated",
+        actor_user_id=user["id"],
+        actor_institution_id=inst_id,
+        entity_type="migration",
+        entity_id=mig_id,
+        payload={
+            "target_profile_id": body.target_profile_id,
+            "status": final_status,
+            "migrated_count": done_n,
+            "total_bytes": total_bytes,
+            "total_ms": int(round(total_ms)),
+        },
+    )
+    return {
+        "id": mig_id,
+        "mode": "rewrap",
+        "target_profile_id": body.target_profile_id,
+        "target_profile_name": target_prof.name,
+        "status": final_status,
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "document_count": len(unique_doc_ids),
+        "migrated_count": done_n,
+        "total_ms": total_ms,
+        "total_bytes": total_bytes,
+        "items": item_results,
+    }
 
 
 _ALG_TO_PROFILE: dict[str, int] = {

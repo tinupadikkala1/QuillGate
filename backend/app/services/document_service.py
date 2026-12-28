@@ -888,6 +888,23 @@ class DocumentService:
                 "wrapped_dek_b64u": wrap["wrapped_dek_b64u"],
             }
 
+        witness_chain: list[dict[str, Any]] = []
+        if wrap is not None and int(wrap["generation"]) > 1 and wrap["migration_id"]:
+            mig_row = await self.db.fetch_one(
+                "SELECT report_json FROM envelope_migrations WHERE id = ?",
+                (wrap["migration_id"],),
+            )
+            w_sigs = await self.db.fetch_all(
+                "SELECT component_index, algorithm, key_id, signature_b64u FROM document_signatures "
+                "WHERE document_id = ? AND kind = 'witness' AND migration_id = ? ORDER BY component_index ASC",
+                (doc["id"], wrap["migration_id"]),
+            )
+            if mig_row and mig_row["report_json"] and w_sigs:
+                rep_data = json.loads(mig_row["report_json"])
+                w_body = (rep_data.get("witness_bodies") or {}).get(doc["id"])
+                if w_body is not None:
+                    witness_chain.append({"body": w_body, "signatures": list(w_sigs)})
+
         # Directory snapshot
         all_keys = await self.db.fetch_all(
             "SELECT k.*, r.effective_at AS revoked_effective_at "
@@ -930,6 +947,7 @@ class DocumentService:
             current_wrap=wrap_dict,
             recipient_kem_secrets=kem_secrets,
             recipient_kem_public_keys=kem_pks,
+            witness_chain=witness_chain,
             now_iso=utc_now_iso(),
         )
         return vctx, {"sender_name": sender_inst["name"] if sender_inst else "Sender"}
@@ -1059,11 +1077,16 @@ class DocumentService:
             self.registry.get_kem(wrap_prof.kem[i]).decaps(vctx.recipient_kem_secrets[i], cts[i])
             for i in range(len(wrap_prof.kem))
         ]
+        sender_for_kek = (
+            user["institution_id"]
+            if int(wrap.get("generation", 1)) > 1
+            else manifest["sender"]["institution_id"]
+        )
         kek = derive_kek(
             sss,
             wrap_prof.name,
             doc_id,
-            manifest["sender"]["institution_id"],
+            sender_for_kek,
             user["institution_id"],
             wrap["kem_key_ids"][0],
             cts,

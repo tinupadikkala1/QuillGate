@@ -80,10 +80,13 @@ export function AdvancedStudioPage() {
   const [discErr, setDiscErr] = useState<string | null>(null);
   const [discVerifyMsg, setDiscVerifyMsg] = useState<string | null>(null);
 
-  // A4/E4 Inspector state
+  // A4/E4 Inspector & migration state
   const [inspectDocId, setInspectDocId] = useState('');
   const [inspectRes, setInspectRes] = useState<Record<string, unknown> | null>(null);
   const [inspectErr, setInspectErr] = useState<string | null>(null);
+  const [migTargetProfile, setMigTargetProfile] = useState<number>(2);
+  const [migRes, setMigRes] = useState<{ id: string; status: string; target_profile_name: string; migrated_count: number; total_ms: number; total_bytes: number; items: Array<{ document_id: string; status: string; error_code?: string; generation?: number; witness_algorithms?: string[] }> } | null>(null);
+  const [migErr, setMigErr] = useState<string | null>(null);
 
   const cloudQ = useQuery({
     queryKey: ['cloud', 'status'],
@@ -101,6 +104,36 @@ export function AdvancedStudioPage() {
     queryFn: () => authFetch<{ items: SavedDisclosure[]; total: number }>('/disclosures'),
     enabled: Boolean(user),
   });
+
+  const migrationsQ = useQuery({
+    queryKey: ['migrations', user?.id],
+    queryFn: () => authFetch<{ items: Array<{ id: string; mode: string; target_profile_id: number; status: string; document_count: number; total_ms: number | null; total_bytes: number | null; started_at: string }>; total: number }>('/migrations'),
+    enabled: Boolean(user),
+  });
+
+  const profilesQ = useQuery({
+    queryKey: ['policy', 'profiles'],
+    queryFn: () => apiFetch<Array<{ id: number; name: string; enabled: boolean }>>('/policy/profiles'),
+  });
+
+  const runRewrap = async () => {
+    setMigErr(null);
+    setMigRes(null);
+    try {
+      const res = await authFetch<{ id: string; status: string; target_profile_name: string; migrated_count: number; total_ms: number; total_bytes: number; items: Array<{ document_id: string; status: string; error_code?: string; generation?: number; witness_algorithms?: string[] }> }>('/migrations/rewrap', {
+        method: 'POST',
+        body: JSON.stringify({
+          document_ids: [inspectDocId.trim()],
+          target_profile_id: migTargetProfile,
+        }),
+      });
+      setMigRes(res);
+      void migrationsQ.refetch();
+      void runInspect();
+    } catch (e) {
+      setMigErr(e instanceof Error ? e.message : 'Re-wrap migration failed. Unlock old KEM and target signing keys first.');
+    }
+  };
 
   const runBatch = async () => {
     setBatchErr(null);
@@ -409,6 +442,68 @@ export function AdvancedStudioPage() {
               {JSON.stringify(inspectRes, null, 2)}
             </pre>
           )}
+
+          <div className="space-y-3 border-t border-slate-100 pt-4">
+            <h3 className="text-sm font-bold text-slate-900">Envelope Re-wrap Migration (A4)</h3>
+            <p className="text-xs text-slate-600">
+              Upgrade the recipient&apos;s wrapped DEK for the document ID above to a stronger PQC profile without
+              re-encrypting the document payload chunks. Requires unlocking your old KEM key and target signing key(s).
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={migTargetProfile}
+                onChange={(e) => setMigTargetProfile(Number(e.target.value))}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800"
+              >
+                {(profilesQ.data ?? [{ id: 2, name: 'LATTICE', enabled: true }, { id: 3, name: 'HYBRID', enabled: true }]).map((p) => (
+                  <option key={p.id} value={p.id} disabled={!p.enabled}>
+                    {p.id}: {p.name}{p.enabled ? '' : ' (unavailable)'}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={!user || !inspectDocId.trim()}
+                onClick={() => void runRewrap()}
+                className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                Re-wrap DEK to profile
+              </button>
+            </div>
+            {migErr && <div className="text-xs text-rose-700">{migErr}</div>}
+            {migRes && (
+              <div className="space-y-1 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                  <span>Migration {migRes.id.slice(0, 8)} → {migRes.target_profile_name}</span>
+                  <StatusChip tone={migRes.status === 'COMPLETED' ? 'green' : 'amber'} label={migRes.status} />
+                </div>
+                <div className="font-mono text-[11px]">
+                  migrated: {migRes.migrated_count} · {migRes.total_ms} ms · {migRes.total_bytes} bytes re-wrapped
+                </div>
+                {migRes.items.map((it) => (
+                  <div key={it.document_id} className="font-mono text-[11px] text-emerald-800">
+                    {it.document_id.slice(0, 8)}: {it.status}{it.generation ? ` (gen ${it.generation})` : ''}{it.error_code ? ` (${it.error_code})` : ''}{it.witness_algorithms ? ` · witness: ${it.witness_algorithms.join(' + ')}` : ''}
+                  </div>
+                ))}
+              </div>
+            )}
+            {migrationsQ.data && migrationsQ.data.items.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                <div className="text-xs font-semibold text-slate-700">Migration history ({migrationsQ.data.total})</div>
+                {migrationsQ.data.items.map((m) => (
+                  <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-[11px]">
+                    <span className="font-mono text-slate-700">
+                      {m.id.slice(0, 8)} · {m.mode} → profile {m.target_profile_id} · {m.document_count} doc(s)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-slate-500">{m.total_ms ?? '—'} ms · {m.total_bytes ?? 0} B</span>
+                      <StatusChip tone={m.status === 'COMPLETED' ? 'green' : 'amber'} label={m.status} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
