@@ -1,10 +1,9 @@
 # QuillGate (PQDX v1.1.0) — Progress Log
 
-This file tracks what has been completed (with commit hashes) and what is still left to build against `MASTER_SPEC_v1.1.0.md`. Update it after each meaningful unit of work.
+This file tracks what has been completed (with commit hashes) and any optional future work against `MASTER_SPEC_v1.1.0.md`.
 
-**Last updated:** 2026-12-26  
-**Latest commit on `origin/main`:** `54def51`  
-**Current test status:** 161 backend tests passing · Frontend `tsc --noEmit && vite build` clean
+**Last updated:** 2026-12-28  
+**Current test status:** 163 backend tests passing · Frontend `tsc --noEmit && vite build` clean
 
 ---
 
@@ -18,7 +17,6 @@ This file tracks what has been completed (with commit hashes) and what is still 
   - Built native `liboqs 0.16.0` into `/home/user/_oqs`.
 - [x] **Phase 2: FastAPI foundation & initial workbench UI** (`94f9a57`)
   - FastAPI app factory, config, SQLite async DAL (no ORM), local storage, audit service, key vault.
-  - Public health/config, profile registry, risk assessment (`A10`), assurance index & 22-operator fuzz catalogue (`A11`).
   - React + TypeScript + Vite + Tailwind UI shell (`AppShell`), `Dashboard`, `ProtectionModes` (`E1`), `RiskLab` (`A10`), `AssuranceLab` (`A11`), and Crypto Glossary.
 - [x] **Phase 3–4: Auth, institutions, keys & matching UI** (`41e8d9d`)
   - Login/logout/refresh JWT auth, institution registration & approvals, trust pairs, key generation/unlock/signed directory (`C1`–`C3`).
@@ -31,39 +29,19 @@ This file tracks what has been completed (with commit hashes) and what is still 
   - UI pages: `AuditLogPage`, `AuditSealsPage`, `SystemInfoPage`, live `Dashboard` cards + alert acknowledge.
 - [x] **Phase 7: Offline evidence bundle export & verifier UI (`E3`)** (`dd10564`)
   - `GET /api/v1/public/trust-anchor`, `POST /api/v1/public/verify-bundle`, `GET /api/v1/documents/{doc_id}/bundle`.
-  - Fixed `admin_algorithm` passthrough in `verify_offline_bundle` for `OFF-12`.
-  - UI: `OfflineVerifierPage` (`/verify`) with trust-anchor download, bundle + original-file upload, `OFF-01`…`OFF-12` grid, tamper check, and **Export Bundle (E3)** button on `DocumentDetailPage`.
+  - UI: `OfflineVerifierPage` (`/verify`) + **Export Bundle (E3)** button on `DocumentDetailPage`.
 - [x] **Phase 8: Policy center (`A1`) & key transparency log (`A7`)** (`54def51`)
-  - `policy.py` router: current/history with live signature verification, version publishing with `LOWER MINIMUM PROFILE` guard, emergency mode endpoint.
-  - `tlog.py` router: STH with live signature check, entries list, RFC 6962 inclusion & consistency proofs, full log verify.
-  - UI pages: `PolicyCenterPage` (`/admin/policy`), `TransparencyLogPage` (`/advanced/transparency`).
+  - `policy.py` & `tlog.py` routers + `PolicyCenterPage` (`/admin/policy`) and `TransparencyLogPage` (`/advanced/transparency`).
+- [x] **Progress log** (`1c2b9db`) — Created `docs/PROGRESS.md`.
+- [x] **E2: Parameter Lab** (`bf14bb2`) — `ParameterLabPage` (`/advanced/parameters`) with Recharts overhead & rank charts.
+- [x] **Phase 9: Benchmarks (`C11`) & security self-tests (`C12`)** (`13e0ad8`)
+  - `benchmarks.py` & `security_tests.py` routers + `BenchmarksPage` (`/advanced/benchmarks`) and `SecurityTestsPage` (`/advanced/security-tests`).
+- [x] **Phase 10: Advanced Studio (`A2`–`A8`, `E4`–`E5`), Demo Center (`D1`) & Docs**
+  - `advanced.py` router: archival seals status (`A2`), approval policies & receipts (`A3`), envelope inspector & chunk explorer (`A4`/`E4`), Merkle batch builder (`A5`), selective disclosure builder (`A6`), transparency attack simulations (`A7`), recipient addenda (`A8`), and cloud worker status (`E5`).
+  - UI pages: `AdvancedStudioPage` (`/advanced/studio`) and `DemoCenterPage` (`/demo`).
+  - Documentation suite: `docs/ARCHITECTURE.md`, `docs/THREAT_MODEL.md`, `docs/USER_ADMIN_GUIDE.md`, `docs/DEMO_SCRIPT.md`, `docs/BENCHMARK_REPORT.md`, `docs/FUTURE_WORK.md`.
 
 ---
 
-## Left to Do
-
-- [x] **E2: Parameter Lab** — Interactive profile comparison page (`/advanced/parameters`) with Recharts overhead & security-rank bar charts and document-size overhead ratio table.
-
-### Core & Testing
-- [x] **C11: Benchmarks runner & UI** — `benchmarks.py` router storing KEM/signature latency & overhead in `benchmark_runs` / `benchmark_results` + Recharts `BenchmarksPage` (`/advanced/benchmarks`).
-- [x] **C12: Security test / mutation runner & UI** — `security_tests.py` router executing 12 deterministic negative/tamper tests (`AD-28`, AEAD bit-flip/reorder/truncation, context separation, Merkle roots) + `SecurityTestsPage` (`/advanced/security-tests`).
-
-### Advanced & Extension Features
-- [ ] **A2: Archival seals** — `SLH-DSA-SHA2-128s` seal creation, renewal, chain verification API + UI panel on document detail.
-- [ ] **A3: Multi-officer approvals & signed receipts** — approval policy config, co-signing flow, recipient signed receipt generation + UI.
-- [ ] **A4: Envelope Inspector & crypto-agility migration** — re-wrap / re-encrypt migration API + inspector UI.
-- [ ] **A5: Batch issuance** — Merkle-batched signing of multiple documents in one operation + UI.
-- [ ] **A6: Selective disclosure builder** — structured record creation, Merkle field redaction, presentation context binding + UI.
-- [ ] **A7 (extra): Key transparency attack simulation** — tamper/restore simulation (`attack_simulations` table) and split-view detection UI.
-- [ ] **A8 (extra): Broadcast add/remove addenda** — recipient addenda signing API + UI on sent documents.
-- [ ] **E4 (extra): Chunk Explorer** — visual inspection of encrypted chunk framing & nonce derivation for a document.
-- [ ] **E5: Cloud Worker proxy** — optional Cloudflare Worker/D1 integration + status UI.
-- [ ] **D1: Demo Center** — one-click guided demo scenario runner UI.
-
-### Documentation & Polish
-- [ ] `docs/ARCHITECTURE.md`
-- [ ] `docs/THREAT_MODEL.md`
-- [ ] `docs/USER_ADMIN_GUIDE.md`
-- [ ] `docs/DEMO_SCRIPT.md`
-- [ ] `docs/BENCHMARK_REPORT.md`
-- [ ] `docs/FUTURE_WORK.md`
+## Remaining / Optional Future Enhancements
+See `docs/FUTURE_WORK.md` for post-prototype items (HSM/KMS custody, `HQC-192` naming once standardized in `liboqs`, live Cloudflare Worker/R2/D1 deployment tests, external STH witnesses, background renewal worker, and third-party audit).

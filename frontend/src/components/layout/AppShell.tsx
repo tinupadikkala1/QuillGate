@@ -24,6 +24,8 @@ import {
   Shield,
   BarChart3,
   Activity,
+  Layers,
+  PlayCircle,
 } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
 
@@ -36,6 +38,7 @@ interface NavItem {
 
 const MAIN_NAV: NavItem[] = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
+  { to: '/demo', label: 'Demo Center', icon: PlayCircle, badge: 'D1' },
   { to: '/documents/new', label: 'New Document', icon: FilePlus2, badge: 'C5' },
   { to: '/inbox', label: 'Inbox', icon: Inbox },
   { to: '/outbox', label: 'Outbox', icon: Send },
@@ -48,6 +51,7 @@ const MAIN_NAV: NavItem[] = [
   { to: '/admin/system', label: 'System Info', icon: Server, badge: 'C10' },
   { to: '/advanced/benchmarks', label: 'Benchmarks', icon: Activity, badge: 'C11' },
   { to: '/advanced/security-tests', label: 'Security Tests', icon: ShieldCheck, badge: 'C12' },
+  { to: '/advanced/studio', label: 'Advanced Studio', icon: Layers, badge: 'A2–A8' },
   { to: '/advanced/modes', label: 'Protection Modes', icon: Sliders, badge: 'E1' },
   { to: '/advanced/parameters', label: 'Parameter Lab', icon: BarChart3, badge: 'E2' },
   { to: '/advanced/risk', label: 'Risk & Mosca Lab', icon: Gauge, badge: 'A10' },

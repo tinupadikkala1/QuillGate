@@ -1,0 +1,330 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Cloud, EyeOff, FileStack, Layers, Lock, ShieldCheck } from 'lucide-react';
+import { useAuth } from '../auth/AuthContext';
+import { apiFetch } from '../api/client';
+import { StatusChip } from '../components/ui/Chip';
+
+type Tab = 'batch' | 'disclosure' | 'inspector' | 'cloud';
+
+interface BatchResult {
+  header: { batch_id: string; leaf_count: number; merkle_root_hex: string; created_at: string };
+  proofs: Array<{ leaf_index: number; salt_b64u: string; path_hex: string[] }>;
+}
+
+interface DisclosureResult {
+  header: { doc_id: string; schema_id: string; field_count: number; merkle_root_hex: string };
+  revealed: Array<{ position: number; name: string; value: unknown; path_hex: string[] }>;
+  hidden_count: number;
+  proofs_verified: boolean;
+}
+
+interface CloudStatus {
+  configured: boolean;
+  storage_backend: string;
+  db_backend: string;
+  cloud_worker_url: string | null;
+  mode: string;
+}
+
+export function AdvancedStudioPage() {
+  const { user, authFetch } = useAuth();
+  const [tab, setTab] = useState<Tab>('batch');
+
+  // A5 Batch state
+  const [batchLines, setBatchLines] = useState('Degree Certificate — Asha Rao\nDegree Certificate — Ravi Kumar\nTranscript — Meera Nair');
+  const [batchRes, setBatchRes] = useState<BatchResult | null>(null);
+  const [batchErr, setBatchErr] = useState<string | null>(null);
+
+  // A6 Disclosure state
+  const [revealStudent, setRevealStudent] = useState(true);
+  const [revealDegree, setRevealDegree] = useState(true);
+  const [revealGpa, setRevealGpa] = useState(false);
+  const [revealInternalId, setRevealInternalId] = useState(false);
+  const [discRes, setDiscRes] = useState<DisclosureResult | null>(null);
+  const [discErr, setDiscErr] = useState<string | null>(null);
+
+  // A4/E4 Inspector state
+  const [inspectDocId, setInspectDocId] = useState('');
+  const [inspectRes, setInspectRes] = useState<Record<string, unknown> | null>(null);
+  const [inspectErr, setInspectErr] = useState<string | null>(null);
+
+  const cloudQ = useQuery({
+    queryKey: ['cloud', 'status'],
+    queryFn: () => apiFetch<CloudStatus>('/cloud/status'),
+  });
+
+  const runBatch = async () => {
+    setBatchErr(null);
+    const items = batchLines
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((title, i) => ({ title, ref: `REF-${i + 1}` }));
+    try {
+      const res = await authFetch<BatchResult>('/batches/build', {
+        method: 'POST',
+        body: JSON.stringify({ items, profile_id: 1 }),
+      });
+      setBatchRes(res);
+    } catch (e) {
+      setBatchErr(e instanceof Error ? e.message : 'Batch build failed.');
+    }
+  };
+
+  const runDisclosure = async () => {
+    setDiscErr(null);
+    const reveal_names = [
+      revealStudent ? 'student_name' : '',
+      revealDegree ? 'degree' : '',
+      revealGpa ? 'gpa' : '',
+      revealInternalId ? 'internal_id' : '',
+    ].filter(Boolean);
+    try {
+      const res = await authFetch<DisclosureResult>('/disclosures/build', {
+        method: 'POST',
+        body: JSON.stringify({
+          schema_id: 'degree.v1',
+          document_type: 'degree_certificate',
+          fields: [
+            { name: 'student_name', value: 'Asha Rao' },
+            { name: 'degree', value: 'B.Tech Computer Science' },
+            { name: 'gpa', value: 9 },
+            { name: 'internal_id', value: 'UNI-2026-0442' },
+          ],
+          reveal_names,
+        }),
+      });
+      setDiscRes(res);
+    } catch (e) {
+      setDiscErr(e instanceof Error ? e.message : 'Disclosure build failed.');
+    }
+  };
+
+  const runInspect = async () => {
+    setInspectErr(null);
+    setInspectRes(null);
+    try {
+      const res = await authFetch<Record<string, unknown>>(`/documents/${inspectDocId.trim()}/inspector`);
+      setInspectRes(res);
+    } catch (e) {
+      setInspectErr(e instanceof Error ? e.message : 'Inspect failed.');
+    }
+  };
+
+  const tabs: Array<{ id: Tab; label: string; icon: typeof FileStack }> = [
+    { id: 'batch', label: 'Batch Issuance (A5)', icon: FileStack },
+    { id: 'disclosure', label: 'Selective Disclosure (A6)', icon: EyeOff },
+    { id: 'inspector', label: 'Envelope & Chunks (A4/E4)', icon: Layers },
+    { id: 'cloud', label: 'Cloud & Add-ons (E5/A2)', icon: Cloud },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900">Advanced Crypto Studio</h1>
+        <p className="mt-1 text-sm text-slate-600">
+          Interactive tools for Merkle batch signing, selective redaction, envelope/chunk inspection, and cloud mode.
+        </p>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        {tabs.map((t) => {
+          const Icon = t.icon;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold transition ${
+                tab === t.id
+                  ? 'border-indigo-300 bg-indigo-600 text-white shadow-sm'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {!user && tab !== 'cloud' && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+          Sign in to execute batch builds, selective disclosures, and document inspections.
+        </div>
+      )}
+
+      {tab === 'batch' && (
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          <h2 className="text-base font-bold text-slate-900">Merkle Batch Builder (A5)</h2>
+          <p className="text-xs text-slate-600">
+            Enter one document title per line to compute salted RFC 6962 leaves, a single batch root, and inclusion
+            proofs for every item.
+          </p>
+          <textarea
+            rows={4}
+            value={batchLines}
+            onChange={(e) => setBatchLines(e.target.value)}
+            className="w-full rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs"
+          />
+          <button
+            type="button"
+            disabled={!user}
+            onClick={() => void runBatch()}
+            className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+          >
+            Build Merkle batch
+          </button>
+          {batchErr && <div className="text-xs text-rose-700">{batchErr}</div>}
+          {batchRes && (
+            <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-xs">
+              <div className="flex items-center justify-between font-semibold text-emerald-900">
+                <span>Batch {batchRes.header.batch_id.slice(0, 8)} — {batchRes.header.leaf_count} leaves</span>
+                <StatusChip tone="green" label="ROOT COMPUTED" />
+              </div>
+              <div className="break-all font-mono text-[11px] text-emerald-800">
+                merkle_root: {batchRes.header.merkle_root_hex}
+              </div>
+              <div className="text-[11px] text-emerald-700">
+                Generated {batchRes.proofs.length} independent salted inclusion proof(s).
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'disclosure' && (
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          <h2 className="text-base font-bold text-slate-900">Selective Disclosure Builder (A6)</h2>
+          <p className="text-xs text-slate-600">
+            Choose which fields of a sample signed degree record to reveal. Hidden fields stay committed by salted
+            Merkle hashes without leaking their values.
+          </p>
+          <div className="flex flex-wrap gap-3 text-xs">
+            <label className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <input type="checkbox" checked={revealStudent} onChange={(e) => setRevealStudent(e.target.checked)} />
+              student_name
+            </label>
+            <label className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <input type="checkbox" checked={revealDegree} onChange={(e) => setRevealDegree(e.target.checked)} />
+              degree
+            </label>
+            <label className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <input type="checkbox" checked={revealGpa} onChange={(e) => setRevealGpa(e.target.checked)} />
+              gpa
+            </label>
+            <label className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <input type="checkbox" checked={revealInternalId} onChange={(e) => setRevealInternalId(e.target.checked)} />
+              internal_id
+            </label>
+          </div>
+          <button
+            type="button"
+            disabled={!user}
+            onClick={() => void runDisclosure()}
+            className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+          >
+            Generate redacted proof
+          </button>
+          {discErr && <div className="text-xs text-rose-700">{discErr}</div>}
+          {discRes && (
+            <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">
+                  Revealed {discRes.revealed.length} · Hidden {discRes.hidden_count} field(s)
+                </span>
+                <StatusChip
+                  tone={discRes.proofs_verified ? 'green' : 'red'}
+                  label={discRes.proofs_verified ? 'PROOFS VERIFIED' : 'INVALID'}
+                />
+              </div>
+              <pre className="overflow-x-auto rounded-lg bg-slate-950 p-3 font-mono text-[11px] text-emerald-300">
+                {JSON.stringify(discRes.revealed, null, 2)}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'inspector' && (
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          <h2 className="text-base font-bold text-slate-900">Envelope Inspector &amp; Chunk Explorer (A4 / E4)</h2>
+          <p className="text-xs text-slate-600">
+            Paste any document ID from your Inbox or Outbox to inspect its wrapped keys, signature components, and
+            encrypted chunk framing.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <input
+              type="text"
+              value={inspectDocId}
+              onChange={(e) => setInspectDocId(e.target.value)}
+              placeholder="Document UUID"
+              className="w-80 rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs"
+            />
+            <button
+              type="button"
+              disabled={!user || !inspectDocId.trim()}
+              onClick={() => void runInspect()}
+              className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              Inspect envelope
+            </button>
+          </div>
+          {inspectErr && <div className="text-xs text-rose-700">{inspectErr}</div>}
+          {inspectRes && (
+            <pre className="max-h-96 overflow-auto rounded-lg bg-slate-950 p-4 font-mono text-[11px] text-emerald-300">
+              {JSON.stringify(inspectRes, null, 2)}
+            </pre>
+          )}
+        </div>
+      )}
+
+      {tab === 'cloud' && (
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                <Cloud className="h-4 w-4 text-indigo-600" />
+                Cloud Worker Proxy (E5)
+              </div>
+              <StatusChip
+                tone={cloudQ.data?.configured ? 'green' : 'grey'}
+                label={cloudQ.data?.mode ?? 'checking'}
+              />
+            </div>
+            <p className="text-xs text-slate-600">
+              DB backend: <span className="font-mono font-semibold">{cloudQ.data?.db_backend ?? '—'}</span> · Storage:{' '}
+              <span className="font-mono font-semibold">{cloudQ.data?.storage_backend ?? '—'}</span>
+            </p>
+            <p className="text-[11px] text-slate-500">
+              Configure <span className="font-mono">CLOUD_WORKER_URL</span> in <span className="font-mono">.env</span>{' '}
+              to switch from local SQLite/storage to Cloudflare Workers + D1.
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+              <Lock className="h-4 w-4 text-emerald-600" />
+              Archival Seals &amp; Approvals (A2 / A3 / A8)
+            </div>
+            <ul className="space-y-1.5 text-xs text-slate-600">
+              <li className="flex items-center gap-2">
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                <span><span className="font-mono">/api/v1/documents/{'{id}'}/seals</span> — SLH-DSA archival seals (A2)</span>
+              </li>
+              <li className="flex items-center gap-2">
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                <span><span className="font-mono">/api/v1/approvals/policies</span> &amp; <span className="font-mono">/receipts</span> (A3)</span>
+              </li>
+              <li className="flex items-center gap-2">
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                <span><span className="font-mono">/api/v1/documents/{'{id}'}/addenda</span> — Broadcast addenda (A8)</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
