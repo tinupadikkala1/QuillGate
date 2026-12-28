@@ -11,7 +11,7 @@ from pqdx_core.tlog import build_sth_body, check_consistency_proof, check_inclus
 
 from ..core.errors import ApiError
 from ..db.base import Database
-from ..deps import get_db, get_registry
+from ..deps import get_current_user, get_db, get_registry, require
 from ..services.key_service import PLATFORM_INST_ID
 
 router = APIRouter(prefix="/api/v1/tlog", tags=["tlog"])
@@ -213,17 +213,29 @@ async def list_head_exchanges(
 @router.post("/head-exchange", status_code=201)
 async def record_head_exchange(
     body: dict[str, Any],
+    user: dict[str, Any] = Depends(get_current_user),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
     from ..core.clock import utc_now_iso
     from ..core.ids import new_id
 
-    inst_id = str(body.get("institution_id") or PLATFORM_INST_ID)
+    requested_inst = body.get("institution_id")
+    if requested_inst and str(requested_inst) != user["institution_id"] and user["role"] != "platform_admin":
+        raise ApiError("FORBIDDEN", "Cannot record head exchange for another institution.")
+    inst_id = str(requested_inst) if requested_inst else user["institution_id"]
+
     sth = await db.fetch_one("SELECT * FROM tlog_sth ORDER BY tree_size DESC LIMIT 1")
     if sth is None:
         raise ApiError("NOT_FOUND", "No STH available for gossip exchange.")
     observed_size = int(body.get("tree_size", sth["tree_size"]))
+    if observed_size < 1:
+        raise ApiError("VALIDATION_ERROR", "tree_size must be >= 1.")
     observed_root = str(body.get("root_hash_hex", sth["root_hash_hex"]))
+    try:
+        hex_decode(observed_root, 32)
+    except ValueError as exc:
+        raise ApiError("VALIDATION_ERROR", "root_hash_hex must be 64 lowercase hex characters.") from exc
+
     fork_detected = observed_size == int(sth["tree_size"]) and observed_root != sth["root_hash_hex"]
     hid = new_id()
     now = utc_now_iso()
@@ -246,12 +258,13 @@ async def record_head_exchange(
             (
                 new_id(),
                 f"Split-view fork detected at tree_size={observed_size}.",
-                json.dumps({"observed_root": observed_root, "platform_root": sth["root_hash_hex"]}),
+                json.dumps({"observed_root": observed_root, "platform_root": sth["root_hash_hex"], "reported_by": user["id"]}),
                 now,
             ),
         )
     return {
         "id": hid,
+        "institution_id": inst_id,
         "tree_size": observed_size,
         "observed_root_hex": observed_root,
         "platform_root_hex": sth["root_hash_hex"],
@@ -263,6 +276,7 @@ async def record_head_exchange(
 @router.post("/simulations/{sim_id}/restore")
 async def restore_simulation(
     sim_id: str,
+    _user: dict[str, Any] = Depends(require("key.admin")),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
     from ..core.clock import utc_now_iso

@@ -2,6 +2,7 @@ import { Fragment, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, GitBranch, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { apiFetch } from '../api/client';
+import { useAuth } from '../auth/AuthContext';
 import { StatusChip } from '../components/ui/Chip';
 
 interface SthData {
@@ -55,6 +56,7 @@ function shortHex(h: string | null): string {
 }
 
 export function TransparencyLogPage() {
+  const { user, authFetch } = useAuth();
   const [expandedSeq, setExpandedSeq] = useState<number | null>(null);
   const [incSeq, setIncSeq] = useState('0');
   const [incRes, setIncRes] = useState<InclusionRes | null>(null);
@@ -88,18 +90,28 @@ export function TransparencyLogPage() {
   });
 
   const [gossipResult, setGossipResult] = useState<{ fork_detected: boolean; verdict: string; tree_size: number } | null>(null);
+  const [gossipErr, setGossipErr] = useState<string | null>(null);
 
   const runGossip = async (tamper: boolean) => {
+    setGossipErr(null);
+    if (!user) {
+      setGossipErr('Sign in first to post a gossip head observation.');
+      return;
+    }
     if (!sthQ.data?.root_hash_hex) return;
-    const res = await apiFetch<{ fork_detected: boolean; verdict: string; tree_size: number }>('/tlog/head-exchange', {
-      method: 'POST',
-      body: JSON.stringify({
-        tree_size: sthQ.data.tree_size,
-        root_hash_hex: tamper ? 'ff'.repeat(32) : sthQ.data.root_hash_hex,
-      }),
-    });
-    setGossipResult(res);
-    void gossipQ.refetch();
+    try {
+      const res = await authFetch<{ fork_detected: boolean; verdict: string; tree_size: number }>('/tlog/head-exchange', {
+        method: 'POST',
+        body: JSON.stringify({
+          tree_size: sthQ.data.tree_size,
+          root_hash_hex: tamper ? 'ff'.repeat(32) : sthQ.data.root_hash_hex,
+        }),
+      });
+      setGossipResult(res);
+      void gossipQ.refetch();
+    } catch (e) {
+      setGossipErr(e instanceof Error ? e.message : 'Gossip check failed.');
+    }
   };
 
   const runInclusion = async (seqStr: string) => {
@@ -327,6 +339,11 @@ export function TransparencyLogPage() {
             </button>
           </div>
         </div>
+        {gossipErr && (
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+            {gossipErr}
+          </div>
+        )}
         {gossipResult && (
           <div
             className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs font-semibold ${

@@ -1,4 +1,4 @@
-"""Integration test for Phase 14: A3 approval policy creation and recipient receipt signing."""
+"""Integration test for Phase 14: real asymmetric signatures and auth checks on A3 policies, receipts, and A8 addenda."""
 import io
 import sys
 from pathlib import Path
@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from app.config import Settings
 from app.main import create_app
 from scripts.bootstrap_platform import bootstrap
-from scripts.seed_demo import DEMO_PASS, seed
+from scripts.seed_demo import DEMO_KEY_PASS, DEMO_PASS, seed
 
 
 @pytest.mark.asyncio
@@ -45,7 +45,7 @@ async def test_phase14_approval_policies_and_receipts(tmp_path: Path) -> None:
             assert r_admin.status_code == 200
             ph = {"Authorization": f"Bearer {r_admin.json()['access_token']}"}
 
-            # Create approval policy
+            # 1. Approval policy signed with real platform admin_sig key
             ap = await client.post(
                 "/api/v1/approvals/policies",
                 headers=ph,
@@ -56,36 +56,84 @@ async def test_phase14_approval_policies_and_receipts(tmp_path: Path) -> None:
                 },
             )
             assert ap.status_code == 201, ap.text
-            assert ap.json()["threshold_t"] == 2
-            assert ap.json()["version"] == 1
+            assert ap.json()["signature_valid"] is True
+            assert ap.json()["signature_algorithm"] == "ECDSA-P256"
 
-            # Upload doc as staff A and sign a recipient receipt as staff B
-            r_a = await client.post(
-                "/api/v1/auth/login",
-                json={"email": "staff@college-a.test", "password": DEMO_PASS},
-            )
+            pol_list = await client.get("/api/v1/approvals/policies", headers=ph)
+            assert pol_list.status_code == 200
+            assert pol_list.json()["items"][0]["signature_valid"] is True
+
+            # 2. Upload, prepare, send document A -> B
+            r_a = await client.post("/api/v1/auth/login", json={"email": "staff@college-a.test", "password": DEMO_PASS})
             ha = {"Authorization": f"Bearer {r_a.json()['access_token']}"}
+            r_b = await client.post("/api/v1/auth/login", json={"email": "staff@hospital-b.test", "password": DEMO_PASS})
+            hb = {"Authorization": f"Bearer {r_b.json()['access_token']}"}
+            inst_b_id = r_b.json()["user"]["institution"]["id"]
+
             up = await client.post(
                 "/api/v1/documents",
                 headers=ha,
-                files={"file": ("cert.txt", io.BytesIO(b"degree content"), "text/plain")},
-                data={"title": "Degree Cert", "document_type": "degree_certificate"},
+                files={"file": ("cert.txt", io.BytesIO(b"circular content"), "text/plain")},
+                data={"title": "Notice Circular", "document_type": "circular"},
             )
             assert up.status_code == 201
             doc_id = up.json()["id"]
 
-            r_b = await client.post(
-                "/api/v1/auth/login",
-                json={"email": "staff@hospital-b.test", "password": DEMO_PASS},
+            prep = await client.post(
+                f"/api/v1/documents/{doc_id}/prepare",
+                headers=ha,
+                json={"recipient_institution_ids": [inst_b_id], "profile_id": 1},
             )
-            hb = {"Authorization": f"Bearer {r_b.json()['access_token']}"}
-            rec = await client.post(
+            assert prep.status_code == 200, prep.text
+
+            # Before send, recipient B cannot access document (404)
+            assert (await client.post(f"/api/v1/documents/{doc_id}/receipts", headers=hb, json={"verdict": "verified"})).status_code == 404
+
+            # Addendum before A unlocks key -> 409 KEY_LOCKED
+            add_locked = await client.post(
+                f"/api/v1/documents/{doc_id}/addenda",
+                headers=ha,
+                json={"action": "add", "note": "Notify archive office"},
+            )
+            assert add_locked.status_code == 409
+
+            # Unlock A's sig key and send document
+            keys_a = (await client.get("/api/v1/keys/mine", headers=ha)).json()
+            sig_a_ids = [k["id"] for k in keys_a if k["status"] == "active" and k["purpose"] == "sig"]
+            assert (await client.post("/api/v1/keys/unlock", headers=ha, json={"key_ids": sig_a_ids, "passphrase": DEMO_KEY_PASS})).status_code == 200
+            sent = await client.post(f"/api/v1/documents/{doc_id}/send", headers=ha)
+            assert sent.status_code == 200, sent.text
+
+            # 3. Receipt before B unlocks key -> 409 KEY_LOCKED
+            rec_locked = await client.post(
                 f"/api/v1/documents/{doc_id}/receipts",
                 headers=hb,
                 json={"verdict": "verified"},
             )
+            assert rec_locked.status_code == 409
+            assert rec_locked.json()["error"]["code"] == "KEY_LOCKED"
+
+            # Unlock B's sig key and sign real receipt
+            keys_b = (await client.get("/api/v1/keys/mine", headers=hb)).json()
+            sig_b_ids = [k["id"] for k in keys_b if k["status"] == "active" and k["purpose"] == "sig"]
+            assert (await client.post("/api/v1/keys/unlock", headers=hb, json={"key_ids": sig_b_ids, "passphrase": DEMO_KEY_PASS})).status_code == 200
+
+            rec = await client.post(f"/api/v1/documents/{doc_id}/receipts", headers=hb, json={"verdict": "verified"})
             assert rec.status_code == 201, rec.text
-            assert rec.json()["verdict"] == "verified"
+            assert rec.json()["signature_valid"] is True
+            assert rec.json()["signature_algorithm"] == "ECDSA-P256"
 
             listed = await client.get(f"/api/v1/documents/{doc_id}/receipts", headers=hb)
-            assert listed.status_code == 200 and listed.json()["total"] == 1
+            assert listed.status_code == 200 and listed.json()["items"][0]["signature_valid"] is True
+
+            # 4. Signed addendum as A -> verified by B
+            add_ok = await client.post(
+                f"/api/v1/documents/{doc_id}/addenda",
+                headers=ha,
+                json={"action": "add", "note": "Notify archive office"},
+            )
+            assert add_ok.status_code == 201, add_ok.text
+            assert add_ok.json()["signature_valid"] is True
+
+            add_list = await client.get(f"/api/v1/documents/{doc_id}/addenda", headers=hb)
+            assert add_list.status_code == 200 and add_list.json()["items"][0]["signature_valid"] is True

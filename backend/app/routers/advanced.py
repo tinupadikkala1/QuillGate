@@ -5,19 +5,86 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 from pqdx_core.algorithms import AlgorithmRegistry
 from pqdx_core.batch import build_batch_header, build_batch_proofs
-from pqdx_core.canonical import b64u_encode, canonical_json, sha256
+from pqdx_core.canonical import b64u_decode, canonical_json, lp, u32
 from pqdx_core.redaction import build_record, build_revealed_entries, verify_revealed_entries
+from pqdx_core.signing import ctx_addendum, ctx_receipt, sign_single, verify_single
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..config import Settings
 from ..core.clock import utc_now_iso
-from ..core.errors import ApiError
+from ..core.errors import ApiError, KeyLockedError
 from ..core.ids import new_id
 from ..db.base import Database
-from ..deps import get_audit, get_current_user, get_db, get_registry, get_settings, require
+from ..deps import get_audit, get_current_user, get_db, get_registry, get_settings, get_vault, require
 from ..services.audit_service import AuditService
+from ..services.key_service import PLATFORM_INST_ID
+from ..services.key_vault import KeyVault
 
 router = APIRouter(prefix="/api/v1", tags=["advanced"])
+
+
+def _ctx_approval_policy(inst_id: str, doc_type: str, version: int) -> bytes:
+    return lp(inst_id.encode("utf-8")) + lp(doc_type.encode("utf-8")) + u32(version)
+
+
+async def _assert_doc_access(
+    db: Database,
+    doc_id: str,
+    user: dict[str, Any],
+    *,
+    sender_only: bool = False,
+    recipient_only: bool = False,
+) -> dict[str, Any]:
+    doc = await db.fetch_one("SELECT * FROM documents WHERE id = ?", (doc_id,))
+    if doc is None:
+        raise ApiError("NOT_FOUND", "Document not found.")
+    is_admin = user["role"] == "platform_admin"
+    is_sender = doc["sender_institution_id"] == user["institution_id"]
+    rec = await db.fetch_one(
+        "SELECT 1 AS ok FROM document_recipients WHERE document_id = ? AND recipient_institution_id = ?",
+        (doc_id, user["institution_id"]),
+    )
+    is_recipient = rec is not None
+    if sender_only and not (is_sender or is_admin):
+        raise ApiError("NOT_FOUND", "Document not found.")
+    if recipient_only and not (is_recipient or is_admin):
+        raise ApiError("NOT_FOUND", "Document not found.")
+    if not (is_sender or is_recipient or is_admin):
+        raise ApiError("NOT_FOUND", "Document not found.")
+    return doc
+
+
+async def _get_admin_key(db: Database) -> dict[str, Any]:
+    row = await db.fetch_one(
+        "SELECT id, algorithm, public_key_b64u FROM keys "
+        "WHERE institution_id = ? AND purpose = 'admin_sig' AND status = 'active' "
+        "ORDER BY created_at DESC LIMIT 1",
+        (PLATFORM_INST_ID,),
+    )
+    if row is None:
+        raise ApiError("INTERNAL_ERROR", "Platform admin_sig key not found.")
+    return row
+
+
+async def _get_unlocked_inst_sig_key(
+    db: Database,
+    vault: KeyVault,
+    institution_id: str,
+    user_id: str,
+) -> tuple[dict[str, Any], bytes]:
+    krow = await db.fetch_one(
+        "SELECT id, algorithm, public_key_b64u FROM keys "
+        "WHERE institution_id = ? AND purpose = 'sig' AND status = 'active' "
+        "ORDER BY created_at DESC LIMIT 1",
+        (institution_id,),
+    )
+    if krow is None:
+        raise ApiError("NO_SIGNING_KEY", "No active signing key found for this institution.")
+    try:
+        sk = vault.get_secret(user_id, krow["id"])
+    except KeyLockedError:
+        raise KeyLockedError([krow["id"]])
+    return krow, sk
 
 
 class Base(BaseModel):
@@ -59,9 +126,7 @@ async def list_document_seals(
     db: Database = Depends(get_db),
     reg: AlgorithmRegistry = Depends(get_registry),
 ) -> dict[str, Any]:
-    doc = await db.fetch_one("SELECT id, status FROM documents WHERE id = ?", (doc_id,))
-    if doc is None:
-        raise ApiError("NOT_FOUND", "Document not found.")
+    await _assert_doc_access(db, doc_id, user)
     rows = await db.fetch_all(
         "SELECT id, seq, prev_seal_id, seal_hash_hex, algorithm, key_id, sealed_at "
         "FROM archival_seals WHERE document_id = ? ORDER BY seq ASC",
@@ -81,20 +146,54 @@ async def list_document_seals(
 async def list_approval_policies(
     user: dict[str, Any] = Depends(get_current_user),
     db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
 ) -> dict[str, Any]:
     rows = await db.fetch_all(
-        "SELECT id, institution_id, document_type, threshold_t, allowed_roles_json, is_active, version, created_at "
+        "SELECT id, institution_id, document_type, threshold_t, allowed_roles_json, is_active, version, "
+        "created_at, signature_b64u, signing_key_id "
         "FROM approval_policies WHERE institution_id = ? ORDER BY created_at DESC",
         (user["institution_id"],),
     )
-    items = [
-        {
-            **r,
-            "allowed_roles": json.loads(r["allowed_roles_json"]),
-            "is_active": bool(r["is_active"]),
-        }
-        for r in rows
-    ]
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        roles = json.loads(r["allowed_roles_json"])
+        krow = await db.fetch_one(
+            "SELECT algorithm, public_key_b64u FROM keys WHERE id = ?",
+            (r["signing_key_id"],),
+        )
+        sig_valid = False
+        if krow is not None:
+            pol_doc = canonical_json({
+                "id": r["id"],
+                "institution_id": r["institution_id"],
+                "document_type": r["document_type"],
+                "threshold_t": int(r["threshold_t"]),
+                "allowed_roles": roles,
+                "version": int(r["version"]),
+            })
+            sig_valid = verify_single(
+                reg,
+                krow["algorithm"],
+                b64u_decode(krow["public_key_b64u"]),
+                r["signature_b64u"],
+                b"approval-policy/v2",
+                _ctx_approval_policy(r["institution_id"], r["document_type"], int(r["version"])),
+                pol_doc,
+            )
+        items.append(
+            {
+                "id": r["id"],
+                "institution_id": r["institution_id"],
+                "document_type": r["document_type"],
+                "threshold_t": int(r["threshold_t"]),
+                "allowed_roles": roles,
+                "is_active": bool(r["is_active"]),
+                "version": int(r["version"]),
+                "created_at": r["created_at"],
+                "signing_key_id": r["signing_key_id"],
+                "signature_valid": sig_valid,
+            }
+        )
     return {"items": items, "total": len(items)}
 
 
@@ -103,6 +202,9 @@ async def create_approval_policy(
     body: ApprovalPolicyIn,
     user: dict[str, Any] = Depends(require("key.admin")),
     db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
+    vault: KeyVault = Depends(get_vault),
+    audit: AuditService = Depends(get_audit),
 ) -> dict[str, Any]:
     prev = await db.fetch_one(
         "SELECT MAX(version) AS v FROM approval_policies WHERE institution_id = ? AND document_type = ?",
@@ -111,35 +213,52 @@ async def create_approval_policy(
     version = int((prev or {}).get("v") or 0) + 1
     pid = new_id()
     now = utc_now_iso()
-    roles_json = json.dumps(sorted(set(body.allowed_roles)))
-    admin_row = await db.fetch_one(
-        "SELECT id FROM keys WHERE purpose = 'admin_sig' AND status = 'active' ORDER BY created_at DESC LIMIT 1"
-    )
-    if admin_row is None:
-        raise ApiError("INTERNAL_ERROR", "Platform admin_sig key not found.")
-    digest = b64u_encode(sha256(canonical_json({
+    roles_sorted = sorted(set(body.allowed_roles))
+    roles_json = json.dumps(roles_sorted)
+    admin_row = await _get_admin_key(db)
+    admin_sk = vault.get_secret("platform", admin_row["id"])
+    pol_doc = canonical_json({
         "id": pid,
         "institution_id": user["institution_id"],
         "document_type": body.document_type,
         "threshold_t": body.threshold_t,
-        "allowed_roles": sorted(set(body.allowed_roles)),
+        "allowed_roles": roles_sorted,
         "version": version,
-    })))
+    })
+    sig_b64u = sign_single(
+        reg,
+        admin_row["algorithm"],
+        admin_sk,
+        b"approval-policy/v2",
+        _ctx_approval_policy(user["institution_id"], body.document_type, version),
+        pol_doc,
+    )
     await db.execute(
         "INSERT INTO approval_policies (id, institution_id, document_type, threshold_t, allowed_roles_json, "
         "is_active, version, created_at, created_by_user_id, signature_b64u, signing_key_id) "
         "VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
-        (pid, user["institution_id"], body.document_type, body.threshold_t, roles_json, version, now, user["id"], digest, admin_row["id"]),
+        (pid, user["institution_id"], body.document_type, body.threshold_t, roles_json, version, now, user["id"], sig_b64u, admin_row["id"]),
+    )
+    await audit.append(
+        "approval_policy.created",
+        actor_user_id=user["id"],
+        actor_institution_id=user["institution_id"],
+        entity_type="approval_policy",
+        entity_id=pid,
+        payload={"document_type": body.document_type, "threshold_t": body.threshold_t, "version": version},
     )
     return {
         "id": pid,
         "institution_id": user["institution_id"],
         "document_type": body.document_type,
         "threshold_t": body.threshold_t,
-        "allowed_roles": sorted(set(body.allowed_roles)),
+        "allowed_roles": roles_sorted,
         "is_active": True,
         "version": version,
         "created_at": now,
+        "signing_key_id": admin_row["id"],
+        "signature_algorithm": admin_row["algorithm"],
+        "signature_valid": True,
     }
 
 
@@ -148,13 +267,49 @@ async def list_document_receipts(
     doc_id: str,
     user: dict[str, Any] = Depends(require("doc.view_box")),
     db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
 ) -> dict[str, Any]:
+    doc = await _assert_doc_access(db, doc_id, user)
+    profile_id = int(doc["profile_id"] or 1)
     rows = await db.fetch_all(
-        "SELECT id, document_id, recipient_institution_id, signer_user_id, verdict, payload_sha256_hex, created_at "
+        "SELECT id, document_id, recipient_institution_id, signer_user_id, verdict, "
+        "payload_sha256_hex, receipt_json, signatures_json, created_at "
         "FROM receipts WHERE document_id = ? ORDER BY created_at DESC",
         (doc_id,),
     )
-    return {"document_id": doc_id, "items": rows, "total": len(rows)}
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        sigs = json.loads(r["signatures_json"])
+        sig_valid = False
+        alg: str | None = None
+        if sigs and "signature_b64u" in sigs[0] and "key_id" in sigs[0]:
+            s0 = sigs[0]
+            alg = s0.get("algorithm")
+            krow = await db.fetch_one("SELECT algorithm, public_key_b64u FROM keys WHERE id = ?", (s0["key_id"],))
+            if krow is not None:
+                sig_valid = verify_single(
+                    reg,
+                    krow["algorithm"],
+                    b64u_decode(krow["public_key_b64u"]),
+                    s0["signature_b64u"],
+                    b"receipt/v2",
+                    ctx_receipt(profile_id, doc_id, r["recipient_institution_id"]),
+                    r["receipt_json"].encode("utf-8"),
+                )
+        items.append(
+            {
+                "id": r["id"],
+                "document_id": r["document_id"],
+                "recipient_institution_id": r["recipient_institution_id"],
+                "signer_user_id": r["signer_user_id"],
+                "verdict": r["verdict"],
+                "payload_sha256_hex": r["payload_sha256_hex"],
+                "signature_algorithm": alg,
+                "signature_valid": sig_valid,
+                "created_at": r["created_at"],
+            }
+        )
+    return {"document_id": doc_id, "items": items, "total": len(items)}
 
 
 class ReceiptIn(Base):
@@ -167,20 +322,31 @@ async def create_document_receipt(
     body: ReceiptIn,
     user: dict[str, Any] = Depends(require("doc.recipient_actions")),
     db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
+    vault: KeyVault = Depends(get_vault),
     audit: AuditService = Depends(get_audit),
 ) -> dict[str, Any]:
-    doc = await db.fetch_one("SELECT id, payload_sha256_hex, sha256_hex FROM documents WHERE id = ?", (doc_id,))
-    if doc is None:
-        raise ApiError("NOT_FOUND", "Document not found.")
+    doc = await _assert_doc_access(db, doc_id, user, recipient_only=True)
     existing = await db.fetch_one(
-        "SELECT id, verdict, payload_sha256_hex, created_at FROM receipts "
+        "SELECT id, verdict, payload_sha256_hex, signatures_json, created_at FROM receipts "
         "WHERE document_id = ? AND recipient_institution_id = ?",
         (doc_id, user["institution_id"]),
     )
     if existing is not None:
-        return {"id": existing["id"], "document_id": doc_id, "verdict": existing["verdict"], "created_at": existing["created_at"]}
+        sigs = json.loads(existing["signatures_json"])
+        alg = sigs[0].get("algorithm") if sigs else None
+        return {
+            "id": existing["id"],
+            "document_id": doc_id,
+            "verdict": existing["verdict"],
+            "signature_algorithm": alg,
+            "signature_valid": bool(sigs and "signature_b64u" in sigs[0]),
+            "created_at": existing["created_at"],
+        }
+    krow, sk = await _get_unlocked_inst_sig_key(db, vault, user["institution_id"], user["id"])
     rid = new_id()
     now = utc_now_iso()
+    profile_id = int(doc["profile_id"] or 1)
     payload_hash = doc["payload_sha256_hex"] or doc["sha256_hex"]
     receipt_body = {
         "v": 2,
@@ -191,22 +357,22 @@ async def create_document_receipt(
         "created_at": now,
     }
     canon = canonical_json(receipt_body)
-    digest_b64 = b64u_encode(sha256(canon))
+    sig_b64u = sign_single(
+        reg,
+        krow["algorithm"],
+        sk,
+        b"receipt/v2",
+        ctx_receipt(profile_id, doc_id, user["institution_id"]),
+        canon,
+    )
+    sigs_json = json.dumps(
+        [{"component_index": 0, "algorithm": krow["algorithm"], "key_id": krow["id"], "signature_b64u": sig_b64u}]
+    )
     await db.execute(
         "INSERT INTO receipts (id, document_id, recipient_institution_id, signer_user_id, verdict, "
         "payload_sha256_hex, receipt_json, signatures_json, created_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            rid,
-            doc_id,
-            user["institution_id"],
-            user["id"],
-            body.verdict,
-            payload_hash,
-            canon.decode("utf-8"),
-            json.dumps([{"digest_b64u": digest_b64}]),
-            now,
-        ),
+        (rid, doc_id, user["institution_id"], user["id"], body.verdict, payload_hash, canon.decode("utf-8"), sigs_json, now),
     )
     await audit.append(
         "receipt.signed",
@@ -214,9 +380,17 @@ async def create_document_receipt(
         actor_institution_id=user["institution_id"],
         entity_type="document",
         entity_id=doc_id,
-        payload={"receipt_id": rid, "verdict": body.verdict},
+        payload={"receipt_id": rid, "verdict": body.verdict, "algorithm": krow["algorithm"]},
     )
-    return {"id": rid, "document_id": doc_id, "verdict": body.verdict, "created_at": now}
+    return {
+        "id": rid,
+        "document_id": doc_id,
+        "verdict": body.verdict,
+        "signature_algorithm": krow["algorithm"],
+        "signature_key_id": krow["id"],
+        "signature_valid": True,
+        "created_at": now,
+    }
 
 
 # --- A4 & E4: Envelope Inspector + Chunk Explorer ---
@@ -226,9 +400,7 @@ async def inspect_document_envelope(
     user: dict[str, Any] = Depends(require("doc.view_box")),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
-    doc = await db.fetch_one("SELECT * FROM documents WHERE id = ?", (doc_id,))
-    if doc is None:
-        raise ApiError("NOT_FOUND", "Document not found.")
+    doc = await _assert_doc_access(db, doc_id, user)
     wraps = await db.fetch_all(
         "SELECT id, recipient_institution_id, is_sender_copy, profile_id, algorithm_list_json, "
         "wrap_nonce_b64u, is_current, created_at FROM key_wraps WHERE document_id = ? ORDER BY created_at ASC",
@@ -413,17 +585,46 @@ async def list_addenda(
     doc_id: str,
     user: dict[str, Any] = Depends(require("doc.view_box")),
     db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
 ) -> dict[str, Any]:
+    doc = await _assert_doc_access(db, doc_id, user)
+    profile_id = int(doc["profile_id"] or 1)
     rows = await db.fetch_all(
-        "SELECT id, document_id, addendum_json, created_by_user_id, created_at "
+        "SELECT id, document_id, addendum_json, signatures_json, created_by_user_id, created_at "
         "FROM recipient_addenda WHERE document_id = ? ORDER BY created_at DESC",
         (doc_id,),
     )
-    return {
-        "document_id": doc_id,
-        "items": [{**r, "addendum": json.loads(r["addendum_json"])} for r in rows],
-        "total": len(rows),
-    }
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        sigs = json.loads(r["signatures_json"])
+        sig_valid = False
+        alg: str | None = None
+        if sigs and "signature_b64u" in sigs[0] and "key_id" in sigs[0]:
+            s0 = sigs[0]
+            alg = s0.get("algorithm")
+            krow = await db.fetch_one("SELECT algorithm, public_key_b64u FROM keys WHERE id = ?", (s0["key_id"],))
+            if krow is not None:
+                sig_valid = verify_single(
+                    reg,
+                    krow["algorithm"],
+                    b64u_decode(krow["public_key_b64u"]),
+                    s0["signature_b64u"],
+                    b"addendum/v2",
+                    ctx_addendum(profile_id, doc_id),
+                    r["addendum_json"].encode("utf-8"),
+                )
+        items.append(
+            {
+                "id": r["id"],
+                "document_id": r["document_id"],
+                "addendum": json.loads(r["addendum_json"]),
+                "created_by_user_id": r["created_by_user_id"],
+                "created_at": r["created_at"],
+                "signature_algorithm": alg,
+                "signature_valid": sig_valid,
+            }
+        )
+    return {"document_id": doc_id, "items": items, "total": len(items)}
 
 
 @router.post("/documents/{doc_id}/addenda", status_code=201)
@@ -432,20 +633,50 @@ async def create_addendum(
     body: AddendumIn,
     user: dict[str, Any] = Depends(require("doc.send")),
     db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
+    vault: KeyVault = Depends(get_vault),
+    audit: AuditService = Depends(get_audit),
 ) -> dict[str, Any]:
-    doc = await db.fetch_one("SELECT id FROM documents WHERE id = ?", (doc_id,))
-    if doc is None:
-        raise ApiError("NOT_FOUND", "Document not found.")
+    doc = await _assert_doc_access(db, doc_id, user, sender_only=True)
+    krow, sk = await _get_unlocked_inst_sig_key(db, vault, user["institution_id"], user["id"])
     aid = new_id()
     now = utc_now_iso()
+    profile_id = int(doc["profile_id"] or 1)
     payload = {"doc_id": doc_id, "action": body.action, "note": body.note, "at": now}
-    digest_b64 = b64u_encode(sha256(canonical_json(payload)))
+    canon = canonical_json(payload)
+    sig_b64u = sign_single(
+        reg,
+        krow["algorithm"],
+        sk,
+        b"addendum/v2",
+        ctx_addendum(profile_id, doc_id),
+        canon,
+    )
+    sigs_json = json.dumps(
+        [{"component_index": 0, "algorithm": krow["algorithm"], "key_id": krow["id"], "signature_b64u": sig_b64u}]
+    )
     await db.execute(
         "INSERT INTO recipient_addenda (id, document_id, addendum_json, signatures_json, created_by_user_id, created_at) "
         "VALUES (?, ?, ?, ?, ?, ?)",
-        (aid, doc_id, json.dumps(payload), json.dumps([{"digest_b64u": digest_b64}]), user["id"], now),
+        (aid, doc_id, canon.decode("utf-8"), sigs_json, user["id"], now),
     )
-    return {"id": aid, "document_id": doc_id, "addendum": payload, "created_at": now}
+    await audit.append(
+        "addendum.signed",
+        actor_user_id=user["id"],
+        actor_institution_id=user["institution_id"],
+        entity_type="document",
+        entity_id=doc_id,
+        payload={"addendum_id": aid, "action": body.action, "algorithm": krow["algorithm"]},
+    )
+    return {
+        "id": aid,
+        "document_id": doc_id,
+        "addendum": payload,
+        "signature_algorithm": krow["algorithm"],
+        "signature_key_id": krow["id"],
+        "signature_valid": True,
+        "created_at": now,
+    }
 
 
 # --- E5: Cloud Worker proxy status ---

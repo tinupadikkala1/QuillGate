@@ -15,13 +15,15 @@ export function DocumentExtrasPanel({ docId, myRole }: Props) {
   const [addAction, setAddAction] = useState<'add' | 'remove'>('add');
   const [addNote, setAddNote] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
 
   const receiptsQ = useQuery({
     queryKey: ['doc-receipts', docId],
     queryFn: () =>
-      authFetch<{ items: Array<{ id: string; verdict: string; created_at: string }>; total: number }>(
-        `/documents/${docId}/receipts`
-      ),
+      authFetch<{
+        items: Array<{ id: string; verdict: string; signature_valid?: boolean; signature_algorithm?: string; created_at: string }>;
+        total: number;
+      }>(`/documents/${docId}/receipts`),
   });
 
   const sealsQ = useQuery({
@@ -38,7 +40,12 @@ export function DocumentExtrasPanel({ docId, myRole }: Props) {
     queryKey: ['doc-addenda', docId],
     queryFn: () =>
       authFetch<{
-        items: Array<{ id: string; addendum: { action: string; note: string; at: string } }>;
+        items: Array<{
+          id: string;
+          signature_valid?: boolean;
+          signature_algorithm?: string;
+          addendum: { action: string; note: string; at: string };
+        }>;
         total: number;
       }>(`/documents/${docId}/addenda`),
   });
@@ -50,8 +57,13 @@ export function DocumentExtrasPanel({ docId, myRole }: Props) {
         body: JSON.stringify({ verdict }),
       }),
     onSuccess: () => {
+      setErr(null);
       setMsg('Signed receipt recorded.');
       void qc.invalidateQueries({ queryKey: ['doc-receipts', docId] });
+    },
+    onError: (e: Error) => {
+      setMsg(null);
+      setErr(e.message);
     },
   });
 
@@ -62,9 +74,14 @@ export function DocumentExtrasPanel({ docId, myRole }: Props) {
         body: JSON.stringify({ action: addAction, note: addNote.trim() }),
       }),
     onSuccess: () => {
+      setErr(null);
       setAddNote('');
-      setMsg('Broadcast addendum recorded.');
+      setMsg('Signed broadcast addendum recorded.');
       void qc.invalidateQueries({ queryKey: ['doc-addenda', docId] });
+    },
+    onError: (e: Error) => {
+      setMsg(null);
+      setErr(e.message);
     },
   });
 
@@ -73,6 +90,11 @@ export function DocumentExtrasPanel({ docId, myRole }: Props) {
       {msg && (
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
           {msg}
+        </div>
+      )}
+      {err && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+          {err}
         </div>
       )}
 
