@@ -79,6 +79,29 @@ export function TransparencyLogPage() {
     mutationFn: () => apiFetch<VerifyRes>('/tlog/verify'),
   });
 
+  const gossipQ = useQuery({
+    queryKey: ['tlog', 'head-exchange'],
+    queryFn: () =>
+      apiFetch<{ items: Array<{ id: string; tree_size: number; root_hash_hex: string; posted_at: string }>; total: number }>(
+        '/tlog/head-exchange'
+      ),
+  });
+
+  const [gossipResult, setGossipResult] = useState<{ fork_detected: boolean; verdict: string; tree_size: number } | null>(null);
+
+  const runGossip = async (tamper: boolean) => {
+    if (!sthQ.data?.root_hash_hex) return;
+    const res = await apiFetch<{ fork_detected: boolean; verdict: string; tree_size: number }>('/tlog/head-exchange', {
+      method: 'POST',
+      body: JSON.stringify({
+        tree_size: sthQ.data.tree_size,
+        root_hash_hex: tamper ? 'ff'.repeat(32) : sthQ.data.root_hash_hex,
+      }),
+    });
+    setGossipResult(res);
+    void gossipQ.refetch();
+  };
+
   const runInclusion = async (seqStr: string) => {
     setIncErr(null);
     setIncRes(null);
@@ -273,6 +296,52 @@ export function TransparencyLogPage() {
             </div>
           )}
         </div>
+      </div>
+
+      {/* Split-View Gossip Monitor */}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">Split-View Gossip Monitor (A7)</h2>
+            <p className="text-xs text-slate-500">
+              Compare an observed Signed Tree Head against the platform&apos;s current STH to detect equivocation or
+              forks.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={!sth?.root_hash_hex}
+              onClick={() => void runGossip(false)}
+              className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+            >
+              Verify matching head
+            </button>
+            <button
+              type="button"
+              disabled={!sth?.root_hash_hex}
+              onClick={() => void runGossip(true)}
+              className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+            >
+              Simulate fork
+            </button>
+          </div>
+        </div>
+        {gossipResult && (
+          <div
+            className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs font-semibold ${
+              gossipResult.fork_detected
+                ? 'border-rose-200 bg-rose-50 text-rose-800'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+            }`}
+          >
+            <span>
+              Tree size {gossipResult.tree_size}:{' '}
+              {gossipResult.fork_detected ? 'Split-view fork detected and alert raised.' : 'Heads match consistently.'}
+            </span>
+            <StatusChip tone={gossipResult.fork_detected ? 'red' : 'green'} label={gossipResult.verdict} />
+          </div>
+        )}
       </div>
 
       {/* Entries table */}
