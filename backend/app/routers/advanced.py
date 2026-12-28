@@ -66,25 +66,37 @@ async def _get_admin_key(db: Database) -> dict[str, Any]:
     return row
 
 
+_SIG_PREFERENCE = {
+    "ML-DSA-65": 0,
+    "ML-DSA-87": 1,
+    "ML-DSA-44": 2,
+    "SLH-DSA-SHA2-128s": 3,
+    "ECDSA-P256": 4,
+}
+
+
 async def _get_unlocked_inst_sig_key(
     db: Database,
     vault: KeyVault,
     institution_id: str,
     user_id: str,
 ) -> tuple[dict[str, Any], bytes]:
-    krow = await db.fetch_one(
+    rows = await db.fetch_all(
         "SELECT id, algorithm, public_key_b64u FROM keys "
         "WHERE institution_id = ? AND purpose = 'sig' AND status = 'active' "
-        "ORDER BY created_at DESC LIMIT 1",
+        "ORDER BY created_at DESC",
         (institution_id,),
     )
-    if krow is None:
+    if not rows:
         raise ApiError("NO_SIGNING_KEY", "No active signing key found for this institution.")
-    try:
-        sk = vault.get_secret(user_id, krow["id"])
-    except KeyLockedError:
-        raise KeyLockedError([krow["id"]])
-    return krow, sk
+    rows_sorted = sorted(rows, key=lambda r: _SIG_PREFERENCE.get(r["algorithm"], 99))
+    for krow in rows_sorted:
+        try:
+            sk = vault.get_secret(user_id, krow["id"])
+            return krow, sk
+        except KeyLockedError:
+            continue
+    raise KeyLockedError([rows_sorted[0]["id"]])
 
 
 class Base(BaseModel):
