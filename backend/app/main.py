@@ -1,4 +1,5 @@
 """backend/app/main.py - FastAPI application factory and lifespan (section 3.2)."""
+import asyncio
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
@@ -88,9 +89,22 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
         _ = (auth_router, institutions_router, keys_router, users_router)
 
         app.state.startup_time = utc_now_iso()
+        maint_task: asyncio.Task[None] | None = None
+        if cfg.maintenance_interval_seconds > 0:
+            from .services.maintenance_worker import run_maintenance_loop
+
+            maint_task = asyncio.create_task(
+                run_maintenance_loop(db, cfg, registry, vault, audit, cfg.maintenance_interval_seconds)
+            )
         try:
             yield
         finally:
+            if maint_task is not None:
+                maint_task.cancel()
+                try:
+                    await maint_task
+                except asyncio.CancelledError:
+                    pass
             await db.close()
 
     from .routers import audit as audit_router

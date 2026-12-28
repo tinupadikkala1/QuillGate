@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     argon2_parallelism: int = 1
     status_list_validity_hours: int = 24
     seal_renewal_window_days: int = 90
+    maintenance_interval_seconds: int = 0
     tlog_witness_enabled: bool = False
 
     # Documents

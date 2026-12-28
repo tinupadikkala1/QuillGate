@@ -96,8 +96,21 @@ async def test_a2_slh_dsa_archival_seal_chain_and_tamper(tmp_path: Path) -> None
             assert vr.json()["seal_count"] == 2
             assert all(c["status"] == "pass" for c in vr.json()["checks"])
 
-            # Tamper with seal #1 body in SQLite -> chain_broken
+            # Automated renewal via maintenance worker when seal #2 is older than renewal window
             db = app.state.db
+            await db.execute(
+                "UPDATE archival_seals SET sealed_at = '2020-01-01T00:00:00.000000Z' WHERE document_id = ? AND seq = 2",
+                (doc_id,),
+            )
+            r_adm = await client.post("/api/v1/auth/login", json={"email": "admin@pqdx.local", "password": "ChangeMe-Admin-2026!"})
+            hadm = {"Authorization": f"Bearer {r_adm.json()['access_token']}"}
+            mw = await client.post("/api/v1/admin/maintenance/run", headers=hadm)
+            assert mw.status_code == 200, mw.text
+            assert mw.json()["seals_renewed"] == 1
+            vr3 = await client.get(f"/api/v1/documents/{doc_id}/seals/verify", headers=hb)
+            assert vr3.status_code == 200 and vr3.json()["seal_count"] == 3 and vr3.json()["status"] in ("valid", "renewal_due")
+
+            # Tamper with seal #1 body in SQLite -> chain_broken
             row = await db.fetch_one("SELECT id, seal_json FROM archival_seals WHERE document_id = ? AND seq = 1", (doc_id,))
             assert row is not None
             wrap = json.loads(row["seal_json"])

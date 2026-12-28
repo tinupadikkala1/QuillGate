@@ -35,6 +35,7 @@ export function SystemInfoPage() {
     checked_at: string;
     expiring_keys_flagged: number;
     epochs_sealed: number;
+    seals_renewed?: number;
     pending_audit_after: number;
   } | null>(null);
 
@@ -64,6 +65,7 @@ export function SystemInfoPage() {
         checked_at: string;
         expiring_keys_flagged: number;
         epochs_sealed: number;
+        seals_renewed?: number;
         pending_audit_after: number;
       }>('/admin/maintenance/run', { method: 'POST' });
       setMaintResult(res);
@@ -258,8 +260,8 @@ export function SystemInfoPage() {
           <div>
             <h2 className="text-base font-bold text-slate-900">Maintenance &amp; Auto-Sealing Worker</h2>
             <p className="mt-0.5 text-xs text-slate-600">
-              Scans active keys for expiry within 30 days (raising deduplicated alerts) and seals pending A9 audit
-              epochs.
+              Scans active keys for expiry within 30 days, seals pending A9 audit epochs, and renews due A2 SLH-DSA
+              archival seals.
             </p>
           </div>
           <button
@@ -276,7 +278,8 @@ export function SystemInfoPage() {
           <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
             Checked at <span className="font-mono">{maintResult.checked_at}</span> · Flagged{' '}
             <strong>{maintResult.expiring_keys_flagged}</strong> expiring key(s) · Sealed{' '}
-            <strong>{maintResult.epochs_sealed}</strong> epoch(s) · Pending audit entries:{' '}
+            <strong>{maintResult.epochs_sealed}</strong> epoch(s) · Renewed{' '}
+            <strong>{maintResult.seals_renewed ?? 0}</strong> seal(s) · Pending audit entries:{' '}
             <strong>{maintResult.pending_audit_after}</strong>.
           </div>
         )}
