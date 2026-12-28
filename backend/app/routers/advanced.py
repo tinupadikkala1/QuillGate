@@ -1104,6 +1104,319 @@ async def build_merkle_batch(
     }
 
 
+class BatchDispatchIn(Base):
+    document_ids: list[str] = Field(min_length=1, max_length=50)
+    recipient_institution_ids: list[str] = Field(min_length=1, max_length=10)
+    profile_id: int = Field(default=2, ge=1, le=7)
+
+
+@router.post("/batches/dispatch", status_code=201)
+async def dispatch_merkle_batch(
+    body: BatchDispatchIn,
+    user: dict[str, Any] = Depends(require("doc.send")),
+    db: Database = Depends(get_db),
+    cfg: Settings = Depends(get_settings),
+    reg: AlgorithmRegistry = Depends(get_registry),
+    vault: KeyVault = Depends(get_vault),
+    audit: AuditService = Depends(get_audit),
+    storage: ObjectStorage = Depends(get_storage),
+) -> dict[str, Any]:
+    from pathlib import Path
+
+    from pqdx_core.envelope_core import split_plaintext
+    from pqdx_core.manifest import build_manifest, manifest_bytes_and_hash
+    from pqdx_core.policy_rules import Policy, policy_in_force, profile_allowed
+
+    enabled, reason = is_profile_enabled(body.profile_id, reg.enabled_kem_names(), reg.enabled_sig_names())
+    if not enabled:
+        raise ApiError("PROFILE_NOT_AVAILABLE", reason or f"Profile {body.profile_id} is not available.")
+    profile = get_profile(body.profile_id)
+    now = utc_now_iso()
+
+    pol_rows = await db.fetch_all(
+        "SELECT version, effective_from, allowed_profile_ids_json, default_profile_id, min_rank, emergency_mode "
+        "FROM policies ORDER BY version ASC"
+    )
+    policies = [
+        Policy(
+            version=int(r["version"]),
+            effective_from=str(r["effective_from"]),
+            allowed_profile_ids=tuple(int(x) for x in json.loads(r["allowed_profile_ids_json"])),
+            default_profile_id=int(r["default_profile_id"]),
+            min_rank=int(r["min_rank"]),
+            emergency_mode=bool(r["emergency_mode"]),
+        )
+        for r in pol_rows
+    ]
+    policy = policy_in_force(policies, now)
+    if not profile_allowed(policy, body.profile_id):
+        raise ApiError("POLICY_PROFILE_NOT_ALLOWED", f"Profile {profile.name} is not allowed by policy v{policy.version}.")
+
+    unique_recs = sorted(set(body.recipient_institution_ids))
+    if user["institution_id"] in unique_recs:
+        raise ApiError("VALIDATION_ERROR", "Cannot send a batch to your own institution.")
+    rec_key_map: dict[str, tuple[list[str], list[bytes]]] = {}
+    for rid in unique_recs:
+        rinst = await db.fetch_one("SELECT status FROM institutions WHERE id = ?", (rid,))
+        if rinst is None or rinst["status"] != "approved":
+            raise ApiError("INSTITUTION_NOT_APPROVED", f"Recipient {rid} is not approved.")
+        perm = await db.fetch_one(
+            "SELECT allowed FROM send_permissions WHERE sender_institution_id = ? AND recipient_institution_id = ?",
+            (user["institution_id"], rid),
+        )
+        if perm is None or not perm["allowed"]:
+            raise ApiError("SEND_NOT_PERMITTED", f"Send permission not granted for {rid}.")
+        rk_ids: list[str] = []
+        rk_pks: list[bytes] = []
+        for kalg in profile.kem:
+            kr = await db.fetch_one(
+                "SELECT id, public_key_b64u FROM keys WHERE institution_id = ? AND purpose = 'kem' "
+                "AND algorithm = ? AND status = 'active' ORDER BY created_at DESC LIMIT 1",
+                (rid, kalg),
+            )
+            if kr is None:
+                raise ApiError("NO_RECIPIENT_KEY", f"Recipient {rid} lacks active {kalg} KEM key.")
+            rk_ids.append(kr["id"])
+            rk_pks.append(b64u_decode(kr["public_key_b64u"]))
+        rec_key_map[rid] = (rk_ids, rk_pks)
+
+    # Resolve & verify unlocked sender sig keys for profile
+    sender_sig_ids: list[str] = []
+    sender_secrets: list[tuple[str, bytes]] = []
+    locked: list[str] = []
+    for salg in profile.sig:
+        sr = await db.fetch_one(
+            "SELECT id FROM keys WHERE institution_id = ? AND purpose = 'sig' "
+            "AND algorithm = ? AND status = 'active' ORDER BY created_at DESC LIMIT 1",
+            (user["institution_id"], salg),
+        )
+        if sr is None:
+            raise ApiError("NO_SIGNING_KEY", f"Missing active {salg} signing key.")
+        sender_sig_ids.append(sr["id"])
+        try:
+            sender_secrets.append((sr["id"], vault.get_secret(user["id"], sr["id"])))
+        except KeyLockedError:
+            locked.append(sr["id"])
+    if locked:
+        raise KeyLockedError(locked)
+
+    unique_docs = list(dict.fromkeys(body.document_ids))
+    docs: list[dict[str, Any]] = []
+    drafts: list[bytes] = []
+    for did in unique_docs:
+        d = await db.fetch_one("SELECT * FROM documents WHERE id = ?", (did,))
+        if d is None or d["sender_institution_id"] != user["institution_id"]:
+            raise ApiError("NOT_FOUND", f"Document {did} not found.")
+        if d["status"] != "UPLOADED" or not d["draft_path"]:
+            raise ApiError("INVALID_STATE", f"Document {did} must be UPLOADED with an active draft.")
+        draft_path = (Path(cfg.draft_storage_dir).resolve() / d["draft_path"]).resolve()
+        pt = draft_path.read_bytes()
+        if sha256(pt).hex() != d["sha256_hex"]:
+            raise ApiError("INTERNAL_ERROR", f"Draft integrity check failed for {did}.")
+        docs.append(d)
+        drafts.append(pt)
+
+    batch_id = new_id()
+    manifests: list[dict[str, Any]] = []
+    m_bytes_list: list[bytes] = []
+    m_hashes: list[str] = []
+    nonce_prefixes: list[bytes] = []
+    for idx, d in enumerate(docs):
+        np = os.urandom(4)
+        nonce_prefixes.append(np)
+        m = build_manifest(
+            doc_id=d["id"],
+            kind=d["kind"],
+            document_type=d["document_type"],
+            title=d["title"],
+            filename=d["original_filename"],
+            mime_type=d["mime_type"],
+            size_bytes=int(d["size_bytes"]),
+            sha256_hex=d["sha256_hex"],
+            created_at=now,
+            sender_institution_id=user["institution_id"],
+            sender_key_ids=sender_sig_ids,
+            recipients=[{"institution_id": rid, "kem_key_ids": rec_key_map[rid][0]} for rid in unique_recs],
+            profile_id=body.profile_id,
+            policy_version=policy.version,
+            chunk_size=cfg.chunk_size_bytes,
+            nonce_prefix_b64u=b64u_encode(np),
+            batch={"batch_id": batch_id, "leaf_index": idx},
+        )
+        mb, mh = manifest_bytes_and_hash(m)
+        manifests.append(m)
+        m_bytes_list.append(mb)
+        m_hashes.append(mh)
+
+    root_hex, proofs = build_batch_proofs(m_bytes_list)
+    bh = build_batch_header(
+        batch_id=batch_id,
+        issuer_institution_id=user["institution_id"],
+        leaf_count=len(docs),
+        merkle_root_hex=root_hex,
+        policy_version=policy.version,
+        profile_id=body.profile_id,
+        created_at=now,
+    )
+    canon_bh = header_bytes(bh)
+    t0 = time.perf_counter()
+    b_comps = sign_components(
+        reg,
+        profile,
+        sender_secrets,
+        b"batch-header/v2",
+        ctx_batch_header(body.profile_id, policy.version, batch_id),
+        canon_bh,
+    )
+    signing_ms = round((time.perf_counter() - t0) * 1000, 3)
+    naive_estimate_ms = round(signing_ms * len(docs), 3)
+    b_sigs = [
+        {"component_index": c.component_index, "algorithm": c.algorithm, "key_id": c.key_id, "signature_b64u": c.signature_b64u}
+        for c in b_comps
+    ]
+
+    stmts: list[Stmt] = [
+        Stmt(
+            "INSERT INTO batches (id, issuer_institution_id, issuer_user_id, leaf_count, merkle_root_hex, "
+            "profile_id, policy_version, header_json, signatures_json, created_at, signing_ms, naive_estimate_ms, status) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'COMPLETED')",
+            (
+                batch_id,
+                user["institution_id"],
+                user["id"],
+                len(docs),
+                root_hex,
+                body.profile_id,
+                policy.version,
+                canon_bh.decode("utf-8"),
+                json.dumps(b_sigs),
+                now,
+                signing_ms,
+                naive_estimate_ms,
+            ),
+        )
+    ]
+
+    dispatched: list[str] = []
+    for idx, d in enumerate(docs):
+        did = d["id"]
+        dek = os.urandom(32)
+        np = nonce_prefixes[idx]
+        m = manifests[idx]
+        mh = m_hashes[idx]
+        payload = b"".join(encrypt_chunks(dek, np, did, bytes.fromhex(mh), split_plaintext(drafts[idx], cfg.chunk_size_bytes)))
+        payload_sha = sha256(payload).hex()
+        wrap_entries: list[dict[str, Any]] = []
+        for rid in unique_recs:
+            rk_ids, rk_pks = rec_key_map[rid]
+            cts: list[bytes] = []
+            sss: list[bytes] = []
+            for i, kalg in enumerate(profile.kem):
+                ct, ss = reg.get_kem(kalg).encaps(rk_pks[i])
+                cts.append(ct)
+                sss.append(ss)
+            kek = derive_kek(sss, profile.name, did, user["institution_id"], rid, rk_ids[0], cts, rk_pks)
+            wn = os.urandom(12)
+            wdek = wrap_dek(kek, dek, did, rid, wn)
+            ct_b64 = [b64u_encode(c) for c in cts]
+            stmts.append(
+                Stmt(
+                    "INSERT INTO key_wraps (id, document_id, recipient_institution_id, is_sender_copy, generation, "
+                    "profile_id, kem_key_ids_json, kem_algorithms_json, kem_ciphertexts_json, wrap_nonce_b64u, "
+                    "wrapped_dek_b64u, is_current, created_at) VALUES (?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, 1, ?)",
+                    (new_id(), did, rid, body.profile_id, json.dumps(rk_ids), json.dumps(list(profile.kem)), json.dumps(ct_b64), b64u_encode(wn), b64u_encode(wdek), now),
+                )
+            )
+            stmts.append(
+                Stmt(
+                    "INSERT INTO document_recipients (document_id, recipient_institution_id, recipient_key_ids_json, status, delivered_at) "
+                    "VALUES (?, ?, ?, 'DELIVERED', ?)",
+                    (did, rid, json.dumps(rk_ids), now),
+                )
+            )
+            wrap_entries.append(
+                {
+                    "recipient_institution_id": rid,
+                    "kem_key_ids": rk_ids,
+                    "kem_algorithms": list(profile.kem),
+                    "kem_ciphertexts_b64u": ct_b64,
+                    "wrap_nonce_b64u": b64u_encode(wn),
+                    "wrapped_dek_b64u": b64u_encode(wdek),
+                }
+            )
+        pr = proofs[idx]
+        hdr = {
+            "manifest": m,
+            "signatures": [],
+            "cosignatures": [],
+            "key_wraps": wrap_entries,
+            "batch_proof": {
+                "header": bh,
+                "signatures": b_sigs,
+                "leaf_index": pr["leaf_index"],
+                "salt_b64u": pr["salt_b64u"],
+                "path_hex": pr["path_hex"],
+            },
+            "record_header": None,
+        }
+        pkg_bytes = build_package(profile_id=body.profile_id, policy_version=policy.version, header=hdr, payload=payload)
+        obj_key = f"packages/{user['institution_id']}/{did}.pqdx"
+        await storage.put(obj_key, pkg_bytes)
+        stmts.append(
+            Stmt(
+                "UPDATE documents SET status = 'SENT', profile_id = ?, policy_version = ?, manifest_json = ?, manifest_hash_hex = ?, "
+                "package_object_key = ?, package_size_bytes = ?, package_sha256_hex = ?, payload_sha256_hex = ?, "
+                "chunk_size = ?, chunk_count = ?, nonce_prefix_b64u = ?, batch_id = ?, prepared_at = ?, sent_at = ?, draft_path = NULL "
+                "WHERE id = ?",
+                (
+                    body.profile_id,
+                    policy.version,
+                    m_bytes_list[idx].decode("utf-8"),
+                    mh,
+                    obj_key,
+                    len(pkg_bytes),
+                    sha256(pkg_bytes).hex(),
+                    payload_sha,
+                    cfg.chunk_size_bytes,
+                    int(m["payload"]["chunk_count"]),
+                    b64u_encode(np),
+                    batch_id,
+                    now,
+                    now,
+                    did,
+                ),
+            )
+        )
+        stmts.append(
+            Stmt(
+                "INSERT INTO batch_proofs (document_id, batch_id, leaf_index, salt_b64u, path_json) VALUES (?, ?, ?, ?, ?)",
+                (did, batch_id, pr["leaf_index"], pr["salt_b64u"], json.dumps(pr["path_hex"])),
+            )
+        )
+        dispatched.append(did)
+
+    await db.batch(stmts)
+    for d in docs:
+        (Path(cfg.draft_storage_dir).resolve() / d["draft_path"]).resolve().unlink(missing_ok=True)
+    await audit.append(
+        "batch.dispatched",
+        actor_user_id=user["id"],
+        actor_institution_id=user["institution_id"],
+        entity_type="batch",
+        entity_id=batch_id,
+        payload={"leaf_count": len(docs), "profile_id": body.profile_id, "signing_ms": int(round(signing_ms))},
+    )
+    return {
+        "batch_id": batch_id,
+        "header": bh,
+        "dispatched_document_ids": dispatched,
+        "signatures": b_sigs,
+        "signing_ms": signing_ms,
+        "naive_estimate_ms": naive_estimate_ms,
+        "status": "COMPLETED",
+    }
+
+
 # --- A6: Selective disclosure (persisted + signed + verifiable) ---
 @router.get("/disclosures")
 async def list_disclosures(
