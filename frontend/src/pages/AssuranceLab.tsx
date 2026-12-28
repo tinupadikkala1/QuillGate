@@ -1,13 +1,30 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Play, RefreshCw } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { apiFetch, type DeploymentIndexResponse, type FuzzOperator } from '../api/client';
+import { useAuth } from '../auth/AuthContext';
 import { ProfileChip, StatusChip } from '../components/ui/Chip';
 
 const PRESETS = ['balanced', 'standard', 'archival', 'bulk', 'cost_first'] as const;
 
+interface FuzzRunSummary {
+  id: string;
+  started_at: string;
+  status: string;
+  total_cells: number;
+  mutants_total: number;
+  failures: number;
+  compliance_permille: number;
+  report_sha256_hex: string;
+}
+
 export function AssuranceLab() {
+  const { user, authFetch, hasPermission } = useAuth();
+  const qc = useQueryClient();
   const [preset, setPreset] = useState<string>('balanced');
+  const [fuzzErr, setFuzzErr] = useState<string | null>(null);
+  const canFuzz = !!user && hasPermission('audit.view_all');
 
   const indexQuery = useQuery({
     queryKey: ['assurance', 'index', preset],
@@ -18,6 +35,26 @@ export function AssuranceLab() {
     queryKey: ['assurance', 'operators'],
     queryFn: () => apiFetch<FuzzOperator[]>('/assurance/fuzz/operators'),
   });
+
+  const fuzzRunsQ = useQuery({
+    queryKey: ['assurance', 'fuzz', 'runs'],
+    queryFn: () => apiFetch<{ items: FuzzRunSummary[]; total: number }>('/assurance/fuzz/runs'),
+  });
+
+  const runFuzzMut = useMutation({
+    mutationFn: () =>
+      authFetch<FuzzRunSummary>('/assurance/fuzz/run', {
+        method: 'POST',
+        body: JSON.stringify({ scope: 'quick', seed: 20261228 }),
+      }),
+    onSuccess: () => {
+      setFuzzErr(null);
+      void qc.invalidateQueries({ queryKey: ['assurance', 'fuzz', 'runs'] });
+    },
+    onError: (e: Error) => setFuzzErr(e.message),
+  });
+
+  const latestFuzz = fuzzRunsQ.data?.items[0] ?? null;
 
   const chartData =
     indexQuery.data?.ranking.map((r) => ({
@@ -32,24 +69,61 @@ export function AssuranceLab() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Assurance Lab (A11)</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Multi-criteria Deployment Index (integer log-scale scoring) and the 22-operator adversarial fuzzer catalogue.
+            Multi-criteria Deployment Index (integer log-scale scoring) and the 22-operator adversarial fuzzer.
           </p>
         </div>
-        <div className="flex flex-wrap gap-1.5 rounded-lg border border-slate-200 bg-white p-1">
-          {PRESETS.map((p) => (
-            <button
-              key={p}
-              type="button"
-              onClick={() => setPreset(p)}
-              className={`rounded-md px-3 py-1.5 text-xs font-semibold capitalize transition ${
-                preset === p ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              {p.replace('_', ' ')}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap gap-1.5 rounded-lg border border-slate-200 bg-white p-1">
+            {PRESETS.map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setPreset(p)}
+                className={`rounded-md px-3 py-1.5 text-xs font-semibold capitalize transition ${
+                  preset === p ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {p.replace('_', ' ')}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            disabled={!canFuzz || runFuzzMut.isPending}
+            onClick={() => runFuzzMut.mutate()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+          >
+            {runFuzzMut.isPending ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+            {runFuzzMut.isPending ? 'Fuzzing…' : 'Run 22-Operator Fuzzer'}
+          </button>
         </div>
       </div>
+
+      {fuzzErr && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800">
+          {fuzzErr}
+        </div>
+      )}
+
+      {latestFuzz && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm text-xs">
+          <div>
+            <div className="font-bold text-slate-900">
+              Latest Fuzzer Run — {latestFuzz.total_cells} cells · {latestFuzz.mutants_total} mutants
+            </div>
+            <div className="font-mono text-[11px] text-slate-500">
+              report_sha256: {latestFuzz.report_sha256_hex?.slice(0, 24)}…
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <StatusChip tone={latestFuzz.failures === 0 ? 'green' : 'red'} label={`Failures: ${latestFuzz.failures}`} />
+            <StatusChip
+              tone={latestFuzz.compliance_permille === 1000 ? 'green' : 'amber'}
+              label={`Compliance: ${(latestFuzz.compliance_permille / 10).toFixed(1)}%`}
+            />
+          </div>
+        </div>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
