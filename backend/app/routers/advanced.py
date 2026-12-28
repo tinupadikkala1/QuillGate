@@ -138,6 +138,7 @@ class ApprovalPolicyIn(Base):
     document_type: str
     threshold_t: int = Field(ge=1, le=5)
     allowed_roles: list[str] = Field(min_length=1)
+    institution_id: str | None = None
 
 
 class AddendumIn(Base):
@@ -314,9 +315,14 @@ async def create_approval_policy(
     vault: KeyVault = Depends(get_vault),
     audit: AuditService = Depends(get_audit),
 ) -> dict[str, Any]:
+    target_inst_id = (
+        body.institution_id
+        if (body.institution_id and user["role"] == "platform_admin")
+        else user["institution_id"]
+    )
     prev = await db.fetch_one(
         "SELECT MAX(version) AS v FROM approval_policies WHERE institution_id = ? AND document_type = ?",
-        (user["institution_id"], body.document_type),
+        (target_inst_id, body.document_type),
     )
     version = int((prev or {}).get("v") or 0) + 1
     pid = new_id()
@@ -327,7 +333,7 @@ async def create_approval_policy(
     admin_sk = vault.get_secret("platform", admin_row["id"])
     pol_doc = canonical_json({
         "id": pid,
-        "institution_id": user["institution_id"],
+        "institution_id": target_inst_id,
         "document_type": body.document_type,
         "threshold_t": body.threshold_t,
         "allowed_roles": roles_sorted,
@@ -338,14 +344,14 @@ async def create_approval_policy(
         admin_row["algorithm"],
         admin_sk,
         b"approval-policy/v2",
-        _ctx_approval_policy(user["institution_id"], body.document_type, version),
+        _ctx_approval_policy(target_inst_id, body.document_type, version),
         pol_doc,
     )
     await db.execute(
         "INSERT INTO approval_policies (id, institution_id, document_type, threshold_t, allowed_roles_json, "
         "is_active, version, created_at, created_by_user_id, signature_b64u, signing_key_id) "
         "VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
-        (pid, user["institution_id"], body.document_type, body.threshold_t, roles_json, version, now, user["id"], sig_b64u, admin_row["id"]),
+        (pid, target_inst_id, body.document_type, body.threshold_t, roles_json, version, now, user["id"], sig_b64u, admin_row["id"]),
     )
     await audit.append(
         "approval_policy.created",
@@ -353,11 +359,16 @@ async def create_approval_policy(
         actor_institution_id=user["institution_id"],
         entity_type="approval_policy",
         entity_id=pid,
-        payload={"document_type": body.document_type, "threshold_t": body.threshold_t, "version": version},
+        payload={
+            "institution_id": target_inst_id,
+            "document_type": body.document_type,
+            "threshold_t": body.threshold_t,
+            "version": version,
+        },
     )
     return {
         "id": pid,
-        "institution_id": user["institution_id"],
+        "institution_id": target_inst_id,
         "document_type": body.document_type,
         "threshold_t": body.threshold_t,
         "allowed_roles": roles_sorted,
@@ -367,6 +378,155 @@ async def create_approval_policy(
         "signing_key_id": admin_row["id"],
         "signature_algorithm": admin_row["algorithm"],
         "signature_valid": True,
+    }
+
+
+@router.get("/documents/{doc_id}/approvals")
+async def get_document_approvals(
+    doc_id: str,
+    user: dict[str, Any] = Depends(require("doc.view_box")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    from pqdx_core.cosign import VerifiedCosig, evaluate_threshold
+
+    doc = await _assert_doc_access(db, doc_id, user)
+    manifest = json.loads(doc["manifest_json"]) if doc["manifest_json"] else {}
+    approval = manifest.get("approval")
+    rows = await db.fetch_all(
+        "SELECT id, approval_policy_id, officer_user_id, officer_role, status, reject_reason, requested_at, decided_at "
+        "FROM approvals WHERE document_id = ? ORDER BY requested_at ASC",
+        (doc_id,),
+    )
+    if approval is None:
+        return {"document_id": doc_id, "status": doc["status"], "approval": None, "items": rows, "threshold": None}
+    verified = [
+        VerifiedCosig(r["officer_user_id"], r["officer_role"], r["approval_policy_id"])
+        for r in rows
+        if r["status"] == "SIGNED"
+    ]
+    tr = evaluate_threshold(approval, verified)
+    return {
+        "document_id": doc_id,
+        "status": doc["status"],
+        "approval": approval,
+        "items": rows,
+        "threshold": {
+            "ok": tr.ok,
+            "distinct_roles": tr.distinct_roles,
+            "required": tr.required,
+            "reasons": list(tr.reasons),
+        },
+    }
+
+
+@router.post("/documents/{doc_id}/approvals/sign", status_code=201)
+async def sign_document_approval(
+    doc_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+    db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
+    vault: KeyVault = Depends(get_vault),
+    audit: AuditService = Depends(get_audit),
+) -> dict[str, Any]:
+    from pqdx_core.cosign import VerifiedCosig, evaluate_threshold
+    from pqdx_core.signing import ctx_cosign
+
+    doc = await _assert_doc_access(db, doc_id, user, sender_only=True)
+    if doc["status"] != "AWAITING_APPROVAL" or not doc["manifest_json"]:
+        raise ApiError("INVALID_STATE", f"Document is not awaiting approval (status={doc['status']}).")
+    manifest = json.loads(doc["manifest_json"])
+    approval = manifest.get("approval")
+    if not approval:
+        raise ApiError("INVALID_STATE", "Document manifest does not require approval.")
+    officer_role = user.get("officer_role")
+    if not officer_role or officer_role not in approval["allowed_roles"]:
+        raise ApiError("FORBIDDEN", f"Your officer role '{officer_role}' is not authorized to co-sign this document.")
+
+    existing = await db.fetch_one(
+        "SELECT id FROM approvals WHERE document_id = ? AND officer_user_id = ?",
+        (doc_id, user["id"]),
+    )
+    if existing is not None:
+        raise ApiError("CONFLICT", "You have already co-signed this document.")
+
+    profile_id = int(doc["profile_id"])
+    profile = get_profile(profile_id)
+    sig_secrets: list[tuple[str, bytes]] = []
+    locked: list[str] = []
+    for salg in profile.sig:
+        krow = await db.fetch_one(
+            "SELECT id FROM keys WHERE institution_id = ? AND purpose = 'officer_sig' "
+            "AND owner_user_id = ? AND algorithm = ? AND status = 'active' "
+            "ORDER BY created_at DESC LIMIT 1",
+            (user["institution_id"], user["id"], salg),
+        )
+        if krow is None:
+            raise ApiError("NO_SIGNING_KEY", f"No active personal {salg} officer_sig key found. Generate one in Keys.")
+        try:
+            sig_secrets.append((krow["id"], vault.get_secret(user["id"], krow["id"])))
+        except KeyLockedError:
+            locked.append(krow["id"])
+    if locked:
+        raise KeyLockedError(locked)
+
+    m_bytes = doc["manifest_json"].encode("utf-8")
+    m_hash = sha256(m_bytes).hex()
+    comps = sign_components(
+        reg,
+        profile,
+        sig_secrets,
+        b"cosign/v2",
+        ctx_cosign(approval["policy_id"], officer_role, user["id"], profile_id, doc_id),
+        m_bytes,
+    )
+    now = utc_now_iso()
+    aid = new_id()
+    stmts: list[Stmt] = [
+        Stmt(
+            "INSERT INTO approvals (id, document_id, approval_policy_id, officer_user_id, officer_role, "
+            "status, requested_at, requested_by_user_id, decided_at) VALUES (?, ?, ?, ?, ?, 'SIGNED', ?, ?, ?)",
+            (aid, doc_id, approval["policy_id"], user["id"], officer_role, now, user["id"], now),
+        )
+    ]
+    for c in comps:
+        stmts.append(
+            Stmt(
+                "INSERT INTO document_signatures (id, document_id, kind, signer_institution_id, signer_user_id, "
+                "signer_role_label, component_index, algorithm, key_id, signature_b64u, signed_message_hash_hex, created_at) "
+                "VALUES (?, ?, 'cosign', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (new_id(), doc_id, user["institution_id"], user["id"], officer_role, c.component_index, c.algorithm, c.key_id, c.signature_b64u, m_hash, now),
+            )
+        )
+    await db.batch(stmts)
+
+    all_rows = await db.fetch_all(
+        "SELECT officer_user_id, officer_role, approval_policy_id FROM approvals "
+        "WHERE document_id = ? AND status = 'SIGNED'",
+        (doc_id,),
+    )
+    tr = evaluate_threshold(
+        approval,
+        [VerifiedCosig(r["officer_user_id"], r["officer_role"], r["approval_policy_id"]) for r in all_rows],
+    )
+    new_status = "READY" if tr.ok else "AWAITING_APPROVAL"
+    if tr.ok:
+        await db.execute("UPDATE documents SET status = 'READY' WHERE id = ? AND status = 'AWAITING_APPROVAL'", (doc_id,))
+
+    await audit.append(
+        "approval.signed",
+        actor_user_id=user["id"],
+        actor_institution_id=user["institution_id"],
+        entity_type="document",
+        entity_id=doc_id,
+        payload={"approval_id": aid, "officer_role": officer_role, "distinct_roles": tr.distinct_roles, "required": tr.required, "ready": tr.ok},
+    )
+    return {
+        "approval_id": aid,
+        "document_id": doc_id,
+        "officer_role": officer_role,
+        "status": new_status,
+        "signature_algorithms": [c.algorithm for c in comps],
+        "threshold": {"ok": tr.ok, "distinct_roles": tr.distinct_roles, "required": tr.required, "reasons": list(tr.reasons)},
     }
 
 

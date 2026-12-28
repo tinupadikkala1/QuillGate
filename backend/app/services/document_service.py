@@ -331,6 +331,23 @@ class DocumentService:
         if missing:
             raise ApiError("KEY_COVERAGE_MISSING", "Missing required active keys for this profile.", {"missing": missing})
 
+        # A3: Check active t-of-n approval policy for this institution + document_type
+        ap_row = await self.db.fetch_one(
+            "SELECT id, threshold_t, allowed_roles_json FROM approval_policies "
+            "WHERE institution_id = ? AND document_type = ? AND is_active = 1 "
+            "ORDER BY version DESC LIMIT 1",
+            (user["institution_id"], doc["document_type"]),
+        )
+        approval_obj: dict[str, Any] | None = None
+        next_status = "READY"
+        if ap_row is not None:
+            approval_obj = {
+                "policy_id": str(ap_row["id"]),
+                "threshold_t": int(ap_row["threshold_t"]),
+                "allowed_roles": sorted(json.loads(ap_row["allowed_roles_json"])),
+            }
+            next_status = "AWAITING_APPROVAL"
+
         nonce_prefix_b64u = b64u_encode(os.urandom(4))
         manifest = build_manifest(
             doc_id=doc_id,
@@ -349,6 +366,7 @@ class DocumentService:
             policy_version=policy.version,
             chunk_size=self.settings.chunk_size_bytes,
             nonce_prefix_b64u=nonce_prefix_b64u,
+            approval=approval_obj,
         )
         m_bytes, m_hash_hex = manifest_bytes_and_hash(manifest)
         cc = int(manifest["payload"]["chunk_count"])
@@ -356,11 +374,14 @@ class DocumentService:
 
         await self.db.batch(
             [
+                Stmt("DELETE FROM approvals WHERE document_id = ?", (doc_id,)),
+                Stmt("DELETE FROM document_signatures WHERE document_id = ? AND kind = 'cosign'", (doc_id,)),
                 Stmt(
-                    "UPDATE documents SET status = 'READY', profile_id = ?, policy_version = ?, "
+                    "UPDATE documents SET status = ?, profile_id = ?, policy_version = ?, "
                     "manifest_json = ?, manifest_hash_hex = ?, chunk_size = ?, chunk_count = ?, "
                     "nonce_prefix_b64u = ?, prepared_at = ? WHERE id = ?",
                     (
+                        next_status,
                         chosen_pid,
                         policy.version,
                         m_bytes.decode("utf-8"),
@@ -403,7 +424,12 @@ class DocumentService:
             actor_institution_id=user["institution_id"],
             entity_type="document",
             entity_id=doc_id,
-            payload={"profile_id": chosen_pid, "policy_version": policy.version, "recipients": len(unique_recs)},
+            payload={
+                "profile_id": chosen_pid,
+                "policy_version": policy.version,
+                "recipients": len(unique_recs),
+                "approval_required": approval_obj is not None,
+            },
         )
         return {
             "document": await self.get_document_out(doc_id, user),
@@ -415,7 +441,8 @@ class DocumentService:
                 "overhead_bytes": max(0, payload_bytes_est - int(doc["size_bytes"])) + len(m_bytes),
                 "per_recipient_wrap_bytes": 1830 if chosen_pid == 2 else 300,
             },
-            "approval_required": False,
+            "approval_required": approval_obj is not None,
+            "approval": approval_obj,
             "reasons": reasons,
             "risk": risk_res,
         }
@@ -583,12 +610,31 @@ class DocumentService:
                 await _wrap_for(user["institution_id"], sender_kem_ids, True)
             t_wrap = (time.perf_counter() - t3) * 1000
 
-            # Build and store package v2
+            # Build and store package v2 (including any A3 officer cosignatures)
             t4 = time.perf_counter()
+            cosig_rows = await self.db.fetch_all(
+                "SELECT signer_user_id, signer_role_label, component_index, algorithm, key_id, signature_b64u "
+                "FROM document_signatures WHERE document_id = ? AND kind = 'cosign' ORDER BY created_at ASC, component_index ASC",
+                (doc_id,),
+            )
+            cosig_entries: list[dict[str, Any]] = []
+            ap_id = (manifest.get("approval") or {}).get("policy_id")
+            for cr in cosig_rows:
+                cosig_entries.append(
+                    {
+                        "approval_policy_id": ap_id,
+                        "officer_user_id": str(cr["signer_user_id"]),
+                        "officer_role": str(cr["signer_role_label"] or ""),
+                        "component_index": int(cr["component_index"]),
+                        "algorithm": cr["algorithm"],
+                        "key_id": cr["key_id"],
+                        "signature_b64u": cr["signature_b64u"],
+                    }
+                )
             header = {
                 "manifest": manifest,
                 "signatures": sig_entries,
-                "cosignatures": [],
+                "cosignatures": cosig_entries,
                 "key_wraps": wrap_entries,
                 "batch_proof": None,
                 "record_header": None,
