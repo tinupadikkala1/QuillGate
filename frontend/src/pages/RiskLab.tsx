@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch, type RiskAssessment } from '../api/client';
+import { StochasticRiskPanel } from '../components/StochasticRiskPanel';
 import { StatusChip } from '../components/ui/Chip';
 
 const DOC_TYPES = [
@@ -23,6 +24,7 @@ const PROFILE_NAMES: Record<number, string> = {
 };
 
 export function RiskLab() {
+  const [tab, setTab] = useState<'classic' | 'stochastic'>('classic');
   const [docType, setDocType] = useState('medical_report');
   const [shelfLife, setShelfLife] = useState(30);
   const [urgency, setUrgency] = useState<'normal' | 'urgent'>('normal');
@@ -50,12 +52,36 @@ export function RiskLab() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">Risk Advisor &amp; Mosca Lab (A10)</h1>
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900">Risk Advisor &amp; Mosca Lab (A10 / R2)</h1>
         <p className="mt-1 text-sm text-slate-600">
-          Assumptions are editable by the platform admin in signed <span className="font-mono">risk_models</span> rows (Z = threat horizon, Y = migration time).
+          Deterministic Mosca policy advisor plus probabilistic CRQC arrival modeling, DP knapsack migration scheduling, and CycloneDX 1.6 CBOM export.
         </p>
       </div>
 
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
+        <button
+          type="button"
+          onClick={() => setTab('classic')}
+          className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+            tab === 'classic' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+          }`}
+        >
+          Mosca Advisor (A10)
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('stochastic')}
+          className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+            tab === 'stochastic' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+          }`}
+        >
+          Stochastic, Optimizer &amp; CBOM (R2)
+        </button>
+      </div>
+
+      {tab === 'stochastic' ? (
+        <StochasticRiskPanel />
+      ) : (
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div>
@@ -186,6 +212,7 @@ export function RiskLab() {
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }
