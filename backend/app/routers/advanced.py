@@ -98,6 +98,51 @@ async def list_approval_policies(
     return {"items": items, "total": len(items)}
 
 
+@router.post("/approvals/policies", status_code=201)
+async def create_approval_policy(
+    body: ApprovalPolicyIn,
+    user: dict[str, Any] = Depends(require("key.admin")),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    prev = await db.fetch_one(
+        "SELECT MAX(version) AS v FROM approval_policies WHERE institution_id = ? AND document_type = ?",
+        (user["institution_id"], body.document_type),
+    )
+    version = int((prev or {}).get("v") or 0) + 1
+    pid = new_id()
+    now = utc_now_iso()
+    roles_json = json.dumps(sorted(set(body.allowed_roles)))
+    admin_row = await db.fetch_one(
+        "SELECT id FROM keys WHERE purpose = 'admin_sig' AND status = 'active' ORDER BY created_at DESC LIMIT 1"
+    )
+    if admin_row is None:
+        raise ApiError("INTERNAL_ERROR", "Platform admin_sig key not found.")
+    digest = b64u_encode(sha256(canonical_json({
+        "id": pid,
+        "institution_id": user["institution_id"],
+        "document_type": body.document_type,
+        "threshold_t": body.threshold_t,
+        "allowed_roles": sorted(set(body.allowed_roles)),
+        "version": version,
+    })))
+    await db.execute(
+        "INSERT INTO approval_policies (id, institution_id, document_type, threshold_t, allowed_roles_json, "
+        "is_active, version, created_at, created_by_user_id, signature_b64u, signing_key_id) "
+        "VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
+        (pid, user["institution_id"], body.document_type, body.threshold_t, roles_json, version, now, user["id"], digest, admin_row["id"]),
+    )
+    return {
+        "id": pid,
+        "institution_id": user["institution_id"],
+        "document_type": body.document_type,
+        "threshold_t": body.threshold_t,
+        "allowed_roles": sorted(set(body.allowed_roles)),
+        "is_active": True,
+        "version": version,
+        "created_at": now,
+    }
+
+
 @router.get("/documents/{doc_id}/receipts")
 async def list_document_receipts(
     doc_id: str,
@@ -105,11 +150,73 @@ async def list_document_receipts(
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
     rows = await db.fetch_all(
-        "SELECT id, document_id, recipient_institution_id, signer_user_id, action, created_at "
+        "SELECT id, document_id, recipient_institution_id, signer_user_id, verdict, payload_sha256_hex, created_at "
         "FROM receipts WHERE document_id = ? ORDER BY created_at DESC",
         (doc_id,),
     )
     return {"document_id": doc_id, "items": rows, "total": len(rows)}
+
+
+class ReceiptIn(Base):
+    verdict: str = Field(pattern=r"^(verified|rejected|failed)$")
+
+
+@router.post("/documents/{doc_id}/receipts", status_code=201)
+async def create_document_receipt(
+    doc_id: str,
+    body: ReceiptIn,
+    user: dict[str, Any] = Depends(require("doc.recipient_actions")),
+    db: Database = Depends(get_db),
+    audit: AuditService = Depends(get_audit),
+) -> dict[str, Any]:
+    doc = await db.fetch_one("SELECT id, payload_sha256_hex, sha256_hex FROM documents WHERE id = ?", (doc_id,))
+    if doc is None:
+        raise ApiError("NOT_FOUND", "Document not found.")
+    existing = await db.fetch_one(
+        "SELECT id, verdict, payload_sha256_hex, created_at FROM receipts "
+        "WHERE document_id = ? AND recipient_institution_id = ?",
+        (doc_id, user["institution_id"]),
+    )
+    if existing is not None:
+        return {"id": existing["id"], "document_id": doc_id, "verdict": existing["verdict"], "created_at": existing["created_at"]}
+    rid = new_id()
+    now = utc_now_iso()
+    payload_hash = doc["payload_sha256_hex"] or doc["sha256_hex"]
+    receipt_body = {
+        "v": 2,
+        "doc_id": doc_id,
+        "recipient_institution_id": user["institution_id"],
+        "verdict": body.verdict,
+        "payload_sha256_hex": payload_hash,
+        "created_at": now,
+    }
+    canon = canonical_json(receipt_body)
+    digest_b64 = b64u_encode(sha256(canon))
+    await db.execute(
+        "INSERT INTO receipts (id, document_id, recipient_institution_id, signer_user_id, verdict, "
+        "payload_sha256_hex, receipt_json, signatures_json, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            rid,
+            doc_id,
+            user["institution_id"],
+            user["id"],
+            body.verdict,
+            payload_hash,
+            canon.decode("utf-8"),
+            json.dumps([{"digest_b64u": digest_b64}]),
+            now,
+        ),
+    )
+    await audit.append(
+        "receipt.signed",
+        actor_user_id=user["id"],
+        actor_institution_id=user["institution_id"],
+        entity_type="document",
+        entity_id=doc_id,
+        payload={"receipt_id": rid, "verdict": body.verdict},
+    )
+    return {"id": rid, "document_id": doc_id, "verdict": body.verdict, "created_at": now}
 
 
 # --- A4 & E4: Envelope Inspector + Chunk Explorer ---
