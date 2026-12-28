@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from app.config import Settings
 from app.main import create_app
 from scripts.bootstrap_platform import bootstrap
-from scripts.seed_demo import DEMO_PASS, seed
+from scripts.seed_demo import DEMO_KEY_PASS, DEMO_PASS, seed
 
 
 @pytest.mark.asyncio
@@ -44,7 +44,22 @@ async def test_phase10_advanced_endpoints(tmp_path: Path) -> None:
             assert r_a.status_code == 200
             ha = {"Authorization": f"Bearer {r_a.json()['access_token']}"}
 
-            # A5: Merkle batch builder
+            # Locked key fails closed for signed A5 batch build
+            locked_r = await client.post(
+                "/api/v1/batches/build",
+                headers=ha,
+                json={"items": [{"title": "Locked", "ref": "L1"}], "profile_id": 1},
+            )
+            assert locked_r.status_code == 423 or locked_r.json()["error"]["code"] == "KEY_LOCKED"
+
+            # Unlock College A signing keys
+            keys_a = (await client.get("/api/v1/keys/mine", headers=ha)).json()
+            sig_a = [k["id"] for k in keys_a if k["status"] == "active" and k["purpose"] == "sig"]
+            assert (
+                await client.post("/api/v1/keys/unlock", headers=ha, json={"key_ids": sig_a, "passphrase": DEMO_KEY_PASS})
+            ).status_code == 200
+
+            # A5: Persisted & signed Merkle batch builder
             b_res = await client.post(
                 "/api/v1/batches/build",
                 headers=ha,
@@ -58,10 +73,18 @@ async def test_phase10_advanced_endpoints(tmp_path: Path) -> None:
                 },
             )
             assert b_res.status_code == 201, b_res.text
-            assert b_res.json()["header"]["leaf_count"] == 3
-            assert len(b_res.json()["proofs"]) == 3
+            bj = b_res.json()
+            assert bj["header"]["leaf_count"] == 3
+            assert len(bj["proofs"]) == 3
+            assert bj["signature_valid"] is True and bj["status"] == "COMPLETED"
+            bid = bj["header"]["batch_id"]
 
-            # A6: Selective disclosure builder
+            b_list = (await client.get("/api/v1/batches", headers=ha)).json()
+            assert b_list["total"] == 1 and b_list["items"][0]["id"] == bid and b_list["items"][0]["signature_valid"] is True
+            b_one = await client.get(f"/api/v1/batches/{bid}", headers=ha)
+            assert b_one.status_code == 200 and b_one.json()["signature_valid"] is True
+
+            # A6: Persisted & signed selective disclosure builder + verify endpoint
             d_res = await client.post(
                 "/api/v1/disclosures/build",
                 headers=ha,
@@ -77,8 +100,38 @@ async def test_phase10_advanced_endpoints(tmp_path: Path) -> None:
                 },
             )
             assert d_res.status_code == 201, d_res.text
-            assert d_res.json()["proofs_verified"] is True
-            assert d_res.json()["hidden_count"] == 1
+            dj = d_res.json()
+            assert dj["proofs_verified"] is True and dj["signature_valid"] is True
+            assert dj["hidden_count"] == 1
+
+            d_list = (await client.get("/api/v1/disclosures", headers=ha)).json()
+            assert d_list["total"] == 1 and d_list["items"][0]["signature_valid"] is True
+
+            v_ok = await client.post(
+                "/api/v1/disclosures/verify",
+                json={
+                    "header": dj["header"],
+                    "revealed": dj["revealed"],
+                    "profile_id": dj["profile_id"],
+                    "signature_b64u": dj["signature_b64u"],
+                    "signing_key_id": dj["signing_key_id"],
+                },
+            )
+            assert v_ok.status_code == 200 and v_ok.json()["verdict"] == "VERIFIED"
+
+            tampered_revealed = [dict(x) for x in dj["revealed"]]
+            tampered_revealed[0]["value"] = "Eve Mallory"
+            v_bad = await client.post(
+                "/api/v1/disclosures/verify",
+                json={
+                    "header": dj["header"],
+                    "revealed": tampered_revealed,
+                    "profile_id": dj["profile_id"],
+                    "signature_b64u": dj["signature_b64u"],
+                    "signing_key_id": dj["signing_key_id"],
+                },
+            )
+            assert v_bad.status_code == 200 and v_bad.json()["verdict"] == "NOT_VERIFIED"
 
             # E5: Cloud worker status
             c_res = await client.get("/api/v1/cloud/status")

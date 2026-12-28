@@ -1,21 +1,31 @@
 """backend/app/routers/advanced.py - endpoints for A2-A8, E4 chunk explorer, and E5 cloud status."""
 import json
+import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 from pqdx_core.algorithms import AlgorithmRegistry
-from pqdx_core.batch import build_batch_header, build_batch_proofs
-from pqdx_core.canonical import b64u_decode, canonical_json, lp, u32
+from pqdx_core.batch import build_batch_header, build_batch_proofs, header_bytes
+from pqdx_core.canonical import b64u_decode, canonical_json, lp, sha256, u32
 from pqdx_core.evidence import evidence_hash_hex, seal_hash_hex, snapshot_hash_hex, validate_chain
 from pqdx_core.redaction import build_record, build_revealed_entries, verify_revealed_entries
-from pqdx_core.signing import ctx_addendum, ctx_evidence, ctx_receipt, ctx_seal, sign_single, verify_single
+from pqdx_core.signing import (
+    ctx_addendum,
+    ctx_batch_header,
+    ctx_evidence,
+    ctx_receipt,
+    ctx_record_header,
+    ctx_seal,
+    sign_single,
+    verify_single,
+)
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..config import Settings
 from ..core.clock import utc_now_iso
 from ..core.errors import ApiError, KeyLockedError
 from ..core.ids import new_id
-from ..db.base import Database
+from ..db.base import Database, Stmt
 from ..deps import get_audit, get_current_user, get_db, get_registry, get_settings, get_vault, require
 from ..services.audit_service import AuditService
 from ..services.key_service import PLATFORM_INST_ID
@@ -683,83 +693,445 @@ async def list_migrations(
     return {"items": rows, "total": len(rows)}
 
 
-# --- A5: Batch issuance preview/builder ---
+_ALG_TO_PROFILE: dict[str, int] = {
+    "ECDSA-P256": 1,
+    "ML-DSA-65": 2,
+    "SLH-DSA-SHA2-128s": 4,
+    "ML-DSA-44": 6,
+    "ML-DSA-87": 7,
+}
+
+
+class DisclosureVerifyIn(Base):
+    header: dict[str, Any]
+    revealed: list[dict[str, Any]]
+    profile_id: int = Field(ge=1)
+    signature_b64u: str
+    signing_key_id: str
+
+
+async def _shape_batch_row(db: Database, reg: AlgorithmRegistry, r: dict[str, Any]) -> dict[str, Any]:
+    sigs = json.loads(r["signatures_json"])
+    sig_valid = False
+    alg: str | None = None
+    key_id: str | None = None
+    if sigs and "signature_b64u" in sigs[0] and "key_id" in sigs[0]:
+        s0 = sigs[0]
+        alg = s0.get("algorithm")
+        key_id = s0.get("key_id")
+        krow = await db.fetch_one("SELECT algorithm, public_key_b64u FROM keys WHERE id = ?", (key_id,))
+        if krow is not None:
+            sig_valid = verify_single(
+                reg,
+                krow["algorithm"],
+                b64u_decode(krow["public_key_b64u"]),
+                s0["signature_b64u"],
+                b"batch-header/v2",
+                ctx_batch_header(int(r["profile_id"]), int(r["policy_version"]), r["id"]),
+                r["header_json"].encode("utf-8"),
+            )
+    return {
+        "id": r["id"],
+        "leaf_count": int(r["leaf_count"]),
+        "merkle_root_hex": r["merkle_root_hex"],
+        "profile_id": int(r["profile_id"]),
+        "policy_version": int(r["policy_version"]),
+        "status": r["status"],
+        "signing_ms": r["signing_ms"],
+        "naive_estimate_ms": r["naive_estimate_ms"],
+        "signature_algorithm": alg,
+        "signing_key_id": key_id,
+        "signature_valid": sig_valid,
+        "created_at": r["created_at"],
+    }
+
+
+# --- A5: Batch issuance (persisted + signed) ---
 @router.get("/batches")
 async def list_batches(
     user: dict[str, Any] = Depends(get_current_user),
     db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
 ) -> dict[str, Any]:
-    rows = await db.fetch_all(
-        "SELECT id, leaf_count, merkle_root_hex, profile_id, policy_version, status, created_at "
-        "FROM batches WHERE issuer_institution_id = ? ORDER BY created_at DESC",
-        (user["institution_id"],),
+    if user["role"] == "platform_admin":
+        rows = await db.fetch_all(
+            "SELECT id, leaf_count, merkle_root_hex, profile_id, policy_version, header_json, signatures_json, "
+            "signing_ms, naive_estimate_ms, status, created_at FROM batches ORDER BY created_at DESC"
+        )
+    else:
+        rows = await db.fetch_all(
+            "SELECT id, leaf_count, merkle_root_hex, profile_id, policy_version, header_json, signatures_json, "
+            "signing_ms, naive_estimate_ms, status, created_at "
+            "FROM batches WHERE issuer_institution_id = ? ORDER BY created_at DESC",
+            (user["institution_id"],),
+        )
+    items = [await _shape_batch_row(db, reg, r) for r in rows]
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/batches/{batch_id}")
+async def get_batch(
+    batch_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+    db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
+) -> dict[str, Any]:
+    row = await db.fetch_one("SELECT * FROM batches WHERE id = ?", (batch_id,))
+    if row is None or (user["role"] != "platform_admin" and row["issuer_institution_id"] != user["institution_id"]):
+        raise ApiError("NOT_FOUND", "Batch not found.")
+    shaped = await _shape_batch_row(db, reg, row)
+    proof_rows = await db.fetch_all(
+        "SELECT document_id, leaf_index, salt_b64u, path_json FROM batch_proofs WHERE batch_id = ? ORDER BY leaf_index ASC",
+        (batch_id,),
     )
-    return {"items": rows, "total": len(rows)}
+    return {
+        **shaped,
+        "header": json.loads(row["header_json"]),
+        "signatures": json.loads(row["signatures_json"]),
+        "proofs": [
+            {
+                "document_id": pr["document_id"],
+                "leaf_index": int(pr["leaf_index"]),
+                "salt_b64u": pr["salt_b64u"],
+                "path_hex": json.loads(pr["path_json"]),
+            }
+            for pr in proof_rows
+        ],
+    }
 
 
 @router.post("/batches/build", status_code=201)
 async def build_merkle_batch(
     body: BatchIn,
     user: dict[str, Any] = Depends(require("doc.upload")),
+    db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
+    vault: KeyVault = Depends(get_vault),
     audit: AuditService = Depends(get_audit),
 ) -> dict[str, Any]:
+    krow, sk = await _get_unlocked_inst_sig_key(db, vault, user["institution_id"], user["id"])
+    pol_row = await db.fetch_one("SELECT MAX(version) AS v FROM policies")
+    policy_ver = int((pol_row or {}).get("v") or 1)
     batch_id = new_id()
     now = utc_now_iso()
-    manifest_bytes_list = [canonical_json({"title": it.get("title", "item"), "ref": it.get("ref", str(idx))}) for idx, it in enumerate(body.items)]
+    manifest_bytes_list = [
+        canonical_json({"title": it.get("title", "item"), "ref": it.get("ref", str(idx))})
+        for idx, it in enumerate(body.items)
+    ]
     root_hex, proofs = build_batch_proofs(manifest_bytes_list)
     header = build_batch_header(
         batch_id=batch_id,
         issuer_institution_id=user["institution_id"],
         leaf_count=len(manifest_bytes_list),
         merkle_root_hex=root_hex,
-        policy_version=1,
+        policy_version=policy_ver,
         profile_id=body.profile_id,
         created_at=now,
     )
+    canon_hdr = header_bytes(header)
+    t0 = time.perf_counter()
+    sig_b64u = sign_single(
+        reg,
+        krow["algorithm"],
+        sk,
+        b"batch-header/v2",
+        ctx_batch_header(body.profile_id, policy_ver, batch_id),
+        canon_hdr,
+    )
+    signing_ms = round((time.perf_counter() - t0) * 1000, 3)
+    naive_estimate_ms = round(signing_ms * len(manifest_bytes_list), 3)
+    sigs = [{"component_index": 0, "algorithm": krow["algorithm"], "key_id": krow["id"], "signature_b64u": sig_b64u}]
+
+    stmts: list[Stmt] = [
+        Stmt(
+            "INSERT INTO batches (id, issuer_institution_id, issuer_user_id, leaf_count, merkle_root_hex, "
+            "profile_id, policy_version, header_json, signatures_json, created_at, signing_ms, naive_estimate_ms, status) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'COMPLETED')",
+            (
+                batch_id,
+                user["institution_id"],
+                user["id"],
+                len(manifest_bytes_list),
+                root_hex,
+                body.profile_id,
+                policy_ver,
+                canon_hdr.decode("utf-8"),
+                json.dumps(sigs),
+                now,
+                signing_ms,
+                naive_estimate_ms,
+            ),
+        )
+    ]
+    for idx, it in enumerate(body.items):
+        doc_ref = it.get("document_id")
+        if not doc_ref:
+            continue
+        drow = await db.fetch_one(
+            "SELECT id FROM documents WHERE id = ? AND sender_institution_id = ?",
+            (doc_ref, user["institution_id"]),
+        )
+        if drow is not None:
+            pr = proofs[idx]
+            stmts.append(
+                Stmt(
+                    "INSERT INTO batch_proofs (document_id, batch_id, leaf_index, salt_b64u, path_json) "
+                    "VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(document_id) DO UPDATE SET batch_id = excluded.batch_id, "
+                    "leaf_index = excluded.leaf_index, salt_b64u = excluded.salt_b64u, path_json = excluded.path_json",
+                    (doc_ref, batch_id, pr["leaf_index"], pr["salt_b64u"], json.dumps(pr["path_hex"])),
+                )
+            )
+    await db.batch(stmts)
     await audit.append(
-        "batch.built",
+        "batch.signed",
         actor_user_id=user["id"],
         actor_institution_id=user["institution_id"],
         entity_type="batch",
         entity_id=batch_id,
-        payload={"leaf_count": len(manifest_bytes_list), "merkle_root_hex": root_hex},
+        payload={
+            "leaf_count": len(manifest_bytes_list),
+            "merkle_root_hex": root_hex,
+            "algorithm": krow["algorithm"],
+            "signing_ms": int(round(signing_ms)),
+        },
     )
-    return {"header": header, "proofs": proofs}
+    return {
+        "header": header,
+        "proofs": proofs,
+        "status": "COMPLETED",
+        "signing_ms": signing_ms,
+        "naive_estimate_ms": naive_estimate_ms,
+        "signature_algorithm": krow["algorithm"],
+        "signing_key_id": krow["id"],
+        "signature_b64u": sig_b64u,
+        "signature_valid": True,
+    }
 
 
-# --- A6: Selective disclosure builder ---
+# --- A6: Selective disclosure (persisted + signed + verifiable) ---
+@router.get("/disclosures")
+async def list_disclosures(
+    user: dict[str, Any] = Depends(get_current_user),
+    db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
+) -> dict[str, Any]:
+    if user["role"] == "platform_admin":
+        rows = await db.fetch_all(
+            "SELECT d.id, d.document_id, d.revealed_positions_json, d.hidden_count, d.bundle_sha256_hex, d.created_at, "
+            "s.schema_id, s.field_count, s.merkle_root_hex, s.header_json, s.signatures_json, doc.profile_id "
+            "FROM disclosure_exports d "
+            "JOIN structured_records s ON s.document_id = d.document_id "
+            "JOIN documents doc ON doc.id = d.document_id "
+            "ORDER BY d.created_at DESC"
+        )
+    else:
+        rows = await db.fetch_all(
+            "SELECT d.id, d.document_id, d.revealed_positions_json, d.hidden_count, d.bundle_sha256_hex, d.created_at, "
+            "s.schema_id, s.field_count, s.merkle_root_hex, s.header_json, s.signatures_json, doc.profile_id "
+            "FROM disclosure_exports d "
+            "JOIN structured_records s ON s.document_id = d.document_id "
+            "JOIN documents doc ON doc.id = d.document_id "
+            "WHERE d.exporter_institution_id = ? "
+            "ORDER BY d.created_at DESC",
+            (user["institution_id"],),
+        )
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        sigs = json.loads(r["signatures_json"])
+        sig_valid = False
+        alg: str | None = None
+        key_id: str | None = None
+        profile_id = int(r["profile_id"] or 1)
+        if sigs and "signature_b64u" in sigs[0] and "key_id" in sigs[0]:
+            s0 = sigs[0]
+            alg = s0.get("algorithm")
+            key_id = s0.get("key_id")
+            krow = await db.fetch_one("SELECT algorithm, public_key_b64u FROM keys WHERE id = ?", (key_id,))
+            if krow is not None:
+                sig_valid = verify_single(
+                    reg,
+                    krow["algorithm"],
+                    b64u_decode(krow["public_key_b64u"]),
+                    s0["signature_b64u"],
+                    b"record-header/v2",
+                    ctx_record_header(profile_id, r["document_id"], r["schema_id"]),
+                    r["header_json"].encode("utf-8"),
+                )
+        items.append(
+            {
+                "id": r["id"],
+                "document_id": r["document_id"],
+                "schema_id": r["schema_id"],
+                "field_count": int(r["field_count"]),
+                "revealed_positions": json.loads(r["revealed_positions_json"]),
+                "hidden_count": int(r["hidden_count"]),
+                "merkle_root_hex": r["merkle_root_hex"],
+                "bundle_sha256_hex": r["bundle_sha256_hex"],
+                "profile_id": profile_id,
+                "signature_algorithm": alg,
+                "signing_key_id": key_id,
+                "signature_valid": sig_valid,
+                "created_at": r["created_at"],
+            }
+        )
+    return {"items": items, "total": len(items)}
+
+
 @router.post("/disclosures/build", status_code=201)
 async def build_selective_disclosure(
     body: DisclosureIn,
     user: dict[str, Any] = Depends(get_current_user),
+    db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
+    vault: KeyVault = Depends(get_vault),
+    audit: AuditService = Depends(get_audit),
 ) -> dict[str, Any]:
+    krow, sk = await _get_unlocked_inst_sig_key(db, vault, user["institution_id"], user["id"])
+    rec_profile_id = _ALG_TO_PROFILE.get(krow["algorithm"], 1)
+    valid_doc_types = {"degree_certificate", "transcript", "medical_report", "financial_statement", "circular", "other"}
+    doc_type = body.document_type if body.document_type in valid_doc_types else "other"
+    pol_row = await db.fetch_one("SELECT MAX(version) AS v FROM policies")
+    policy_ver = int((pol_row or {}).get("v") or 1)
     doc_id = new_id()
+    export_id = new_id()
     now = utc_now_iso()
     try:
         header, content = build_record(
             doc_id=doc_id,
             issuer_institution_id=user["institution_id"],
-            document_type=body.document_type,
+            document_type=doc_type,
             schema_id=body.schema_id,
             fields=body.fields,
             created_at=now,
         )
         all_fields = content["fields"]
-        positions = [
-            i for i, f in enumerate(all_fields) if f["name"] in body.reveal_names
-        ]
+        positions = [i for i, f in enumerate(all_fields) if f["name"] in body.reveal_names]
         if not positions:
             raise ApiError("VALIDATION_ERROR", "None of reveal_names matched record fields.")
         revealed, hidden_count = build_revealed_entries(content, positions)
         ok, reason = verify_revealed_entries(revealed, int(header["field_count"]), header["merkle_root_hex"])
     except ValueError as exc:
         raise ApiError("VALIDATION_ERROR", str(exc)) from exc
+
+    canon_hdr = canonical_json(header)
+    canon_content = canonical_json(content)
+    sig_b64u = sign_single(
+        reg,
+        krow["algorithm"],
+        sk,
+        b"record-header/v2",
+        ctx_record_header(rec_profile_id, doc_id, body.schema_id),
+        canon_hdr,
+    )
+    sigs = [{"component_index": 0, "algorithm": krow["algorithm"], "key_id": krow["id"], "signature_b64u": sig_b64u}]
+    bundle_hash = sha256(canonical_json({"header": header, "revealed": revealed, "hidden_count": hidden_count})).hex()
+
+    await db.batch(
+        [
+            Stmt(
+                "INSERT INTO documents (id, sender_institution_id, sender_user_id, kind, document_type, title, "
+                "original_filename, mime_type, size_bytes, sha256_hex, status, profile_id, policy_version, created_at, sent_at) "
+                "VALUES (?, ?, ?, 'record', ?, ?, ?, 'application/json', ?, ?, 'SENT', ?, ?, ?, ?)",
+                (
+                    doc_id,
+                    user["institution_id"],
+                    user["id"],
+                    doc_type,
+                    f"Structured Record ({body.schema_id})",
+                    f"{body.schema_id}.json",
+                    len(canon_content),
+                    sha256(canon_content).hex(),
+                    rec_profile_id,
+                    policy_ver,
+                    now,
+                    now,
+                ),
+            ),
+            Stmt(
+                "INSERT INTO structured_records (document_id, schema_id, field_count, merkle_root_hex, header_json, signatures_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    doc_id,
+                    body.schema_id,
+                    int(header["field_count"]),
+                    header["merkle_root_hex"],
+                    canon_hdr.decode("utf-8"),
+                    json.dumps(sigs),
+                    now,
+                ),
+            ),
+            Stmt(
+                "INSERT INTO disclosure_exports (id, document_id, exported_by_user_id, exporter_institution_id, "
+                "revealed_positions_json, hidden_count, bundle_sha256_hex, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (export_id, doc_id, user["id"], user["institution_id"], json.dumps(positions), hidden_count, bundle_hash, now),
+            ),
+        ]
+    )
+    await audit.append(
+        "disclosure.signed",
+        actor_user_id=user["id"],
+        actor_institution_id=user["institution_id"],
+        entity_type="document",
+        entity_id=doc_id,
+        payload={
+            "export_id": export_id,
+            "schema_id": body.schema_id,
+            "revealed_count": len(revealed),
+            "hidden_count": hidden_count,
+            "algorithm": krow["algorithm"],
+        },
+    )
     return {
+        "export_id": export_id,
+        "document_id": doc_id,
+        "profile_id": rec_profile_id,
         "header": header,
         "revealed": revealed,
         "hidden_count": hidden_count,
         "proofs_verified": ok,
         "reason": reason,
+        "signature_algorithm": krow["algorithm"],
+        "signing_key_id": krow["id"],
+        "signature_b64u": sig_b64u,
+        "signature_valid": True,
+        "bundle_sha256_hex": bundle_hash,
+        "created_at": now,
+    }
+
+
+@router.post("/disclosures/verify")
+async def verify_selective_disclosure(
+    body: DisclosureVerifyIn,
+    db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
+) -> dict[str, Any]:
+    doc_id = str(body.header.get("doc_id") or "")
+    schema_id = str(body.header.get("schema_id") or "")
+    field_count = int(body.header.get("field_count") or 0)
+    root_hex = str(body.header.get("merkle_root_hex") or "")
+    krow = await db.fetch_one("SELECT algorithm, public_key_b64u FROM keys WHERE id = ?", (body.signing_key_id,))
+    sig_ok = False
+    alg: str | None = None
+    if krow is not None and doc_id and schema_id:
+        alg = krow["algorithm"]
+        sig_ok = verify_single(
+            reg,
+            krow["algorithm"],
+            b64u_decode(krow["public_key_b64u"]),
+            body.signature_b64u,
+            b"record-header/v2",
+            ctx_record_header(body.profile_id, doc_id, schema_id),
+            canonical_json(body.header),
+        )
+    proofs_ok, reason = verify_revealed_entries(body.revealed, field_count, root_hex)
+    return {
+        "verdict": "VERIFIED" if (sig_ok and proofs_ok) else "NOT_VERIFIED",
+        "signature_valid": sig_ok,
+        "signature_algorithm": alg,
+        "proofs_verified": proofs_ok,
+        "reason": reason if not sig_ok and not proofs_ok else ("invalid_signature" if not sig_ok else reason),
     }
 
 

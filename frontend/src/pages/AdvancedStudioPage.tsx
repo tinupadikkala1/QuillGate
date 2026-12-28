@@ -10,13 +10,48 @@ type Tab = 'batch' | 'disclosure' | 'inspector' | 'cloud';
 interface BatchResult {
   header: { batch_id: string; leaf_count: number; merkle_root_hex: string; created_at: string };
   proofs: Array<{ leaf_index: number; salt_b64u: string; path_hex: string[] }>;
+  signature_algorithm?: string;
+  signature_valid?: boolean;
+  signing_ms?: number;
+  naive_estimate_ms?: number;
+}
+
+interface SavedBatch {
+  id: string;
+  leaf_count: number;
+  merkle_root_hex: string;
+  signing_ms: number | null;
+  naive_estimate_ms: number | null;
+  signature_algorithm: string | null;
+  signature_valid: boolean;
+  created_at: string;
 }
 
 interface DisclosureResult {
+  export_id: string;
+  document_id: string;
+  profile_id: number;
   header: { doc_id: string; schema_id: string; field_count: number; merkle_root_hex: string };
   revealed: Array<{ position: number; name: string; value: unknown; path_hex: string[] }>;
   hidden_count: number;
   proofs_verified: boolean;
+  signature_algorithm: string;
+  signing_key_id: string;
+  signature_b64u: string;
+  signature_valid: boolean;
+  bundle_sha256_hex: string;
+}
+
+interface SavedDisclosure {
+  id: string;
+  document_id: string;
+  schema_id: string;
+  field_count: number;
+  hidden_count: number;
+  bundle_sha256_hex: string;
+  signature_algorithm: string | null;
+  signature_valid: boolean;
+  created_at: string;
 }
 
 interface CloudStatus {
@@ -43,6 +78,7 @@ export function AdvancedStudioPage() {
   const [revealInternalId, setRevealInternalId] = useState(false);
   const [discRes, setDiscRes] = useState<DisclosureResult | null>(null);
   const [discErr, setDiscErr] = useState<string | null>(null);
+  const [discVerifyMsg, setDiscVerifyMsg] = useState<string | null>(null);
 
   // A4/E4 Inspector state
   const [inspectDocId, setInspectDocId] = useState('');
@@ -52,6 +88,18 @@ export function AdvancedStudioPage() {
   const cloudQ = useQuery({
     queryKey: ['cloud', 'status'],
     queryFn: () => apiFetch<CloudStatus>('/cloud/status'),
+  });
+
+  const batchesQ = useQuery({
+    queryKey: ['batches', user?.id],
+    queryFn: () => authFetch<{ items: SavedBatch[]; total: number }>('/batches'),
+    enabled: Boolean(user),
+  });
+
+  const disclosuresQ = useQuery({
+    queryKey: ['disclosures', user?.id],
+    queryFn: () => authFetch<{ items: SavedDisclosure[]; total: number }>('/disclosures'),
+    enabled: Boolean(user),
   });
 
   const runBatch = async () => {
@@ -67,13 +115,15 @@ export function AdvancedStudioPage() {
         body: JSON.stringify({ items, profile_id: 1 }),
       });
       setBatchRes(res);
+      void batchesQ.refetch();
     } catch (e) {
-      setBatchErr(e instanceof Error ? e.message : 'Batch build failed.');
+      setBatchErr(e instanceof Error ? e.message : 'Batch build failed. Unlock a signing key on the Keys page first.');
     }
   };
 
   const runDisclosure = async () => {
     setDiscErr(null);
+    setDiscVerifyMsg(null);
     const reveal_names = [
       revealStudent ? 'student_name' : '',
       revealDegree ? 'degree' : '',
@@ -96,8 +146,29 @@ export function AdvancedStudioPage() {
         }),
       });
       setDiscRes(res);
+      void disclosuresQ.refetch();
     } catch (e) {
-      setDiscErr(e instanceof Error ? e.message : 'Disclosure build failed.');
+      setDiscErr(e instanceof Error ? e.message : 'Disclosure build failed. Unlock a signing key on the Keys page first.');
+    }
+  };
+
+  const verifyCurrentDisclosure = async () => {
+    if (!discRes) return;
+    setDiscVerifyMsg(null);
+    try {
+      const v = await apiFetch<{ verdict: string; signature_algorithm: string | null; reason: string }>('/disclosures/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          header: discRes.header,
+          revealed: discRes.revealed,
+          profile_id: discRes.profile_id,
+          signature_b64u: discRes.signature_b64u,
+          signing_key_id: discRes.signing_key_id,
+        }),
+      });
+      setDiscVerifyMsg(`${v.verdict} (${v.signature_algorithm ?? 'unknown'}) — ${v.reason}`);
+    } catch (e) {
+      setDiscVerifyMsg(e instanceof Error ? e.message : 'Verification request failed.');
     }
   };
 
@@ -124,7 +195,7 @@ export function AdvancedStudioPage() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">Advanced Crypto Studio</h1>
         <p className="mt-1 text-sm text-slate-600">
-          Interactive tools for Merkle batch signing, selective redaction, envelope/chunk inspection, and cloud mode.
+          Interactive tools for signed Merkle batch issuance, selective redaction, envelope/chunk inspection, and cloud mode.
         </p>
       </div>
 
@@ -151,7 +222,7 @@ export function AdvancedStudioPage() {
 
       {!user && tab !== 'cloud' && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
-          Sign in to execute batch builds, selective disclosures, and document inspections.
+          Sign in (and unlock an institution signing key on Keys) to sign and persist batches or selective disclosures.
         </div>
       )}
 
@@ -159,8 +230,8 @@ export function AdvancedStudioPage() {
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
           <h2 className="text-base font-bold text-slate-900">Merkle Batch Builder (A5)</h2>
           <p className="text-xs text-slate-600">
-            Enter one document title per line to compute salted RFC 6962 leaves, a single batch root, and inclusion
-            proofs for every item.
+            Enter one document title per line to compute salted RFC 6962 leaves, sign the batch root with your
+            institution&apos;s unlocked key (preferring ML-DSA-65), and persist inclusion proofs.
           </p>
           <textarea
             rows={4}
@@ -174,20 +245,46 @@ export function AdvancedStudioPage() {
             onClick={() => void runBatch()}
             className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
           >
-            Build Merkle batch
+            Sign &amp; save Merkle batch
           </button>
           {batchErr && <div className="text-xs text-rose-700">{batchErr}</div>}
           {batchRes && (
             <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-xs">
-              <div className="flex items-center justify-between font-semibold text-emerald-900">
+              <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-emerald-900">
                 <span>Batch {batchRes.header.batch_id.slice(0, 8)} — {batchRes.header.leaf_count} leaves</span>
-                <StatusChip tone="green" label="ROOT COMPUTED" />
+                <StatusChip
+                  tone={batchRes.signature_valid ? 'green' : 'amber'}
+                  label={`SIGNED ${batchRes.signature_algorithm ?? ''}`}
+                />
               </div>
               <div className="break-all font-mono text-[11px] text-emerald-800">
                 merkle_root: {batchRes.header.merkle_root_hex}
               </div>
               <div className="text-[11px] text-emerald-700">
-                Generated {batchRes.proofs.length} independent salted inclusion proof(s).
+                {batchRes.proofs.length} salted proof(s) · Signing: {batchRes.signing_ms ?? '—'} ms vs naive{' '}
+                {batchRes.naive_estimate_ms ?? '—'} ms estimate.
+              </div>
+            </div>
+          )}
+
+          {batchesQ.data && batchesQ.data.items.length > 0 && (
+            <div className="space-y-2 border-t border-slate-100 pt-3">
+              <div className="text-xs font-semibold text-slate-700">Saved signed batches ({batchesQ.data.total})</div>
+              <div className="space-y-1.5">
+                {batchesQ.data.items.map((b) => (
+                  <div key={b.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-[11px]">
+                    <div className="font-mono text-slate-700">
+                      {b.id.slice(0, 8)} · {b.leaf_count} leaves · root {b.merkle_root_hex.slice(0, 14)}…
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-slate-500">{b.signing_ms ?? '—'} ms</span>
+                      <StatusChip
+                        tone={b.signature_valid ? 'green' : 'red'}
+                        label={b.signature_valid ? `${b.signature_algorithm ?? 'SIG'} VALID` : 'SIG INVALID'}
+                      />
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           )}
@@ -198,8 +295,8 @@ export function AdvancedStudioPage() {
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
           <h2 className="text-base font-bold text-slate-900">Selective Disclosure Builder (A6)</h2>
           <p className="text-xs text-slate-600">
-            Choose which fields of a sample signed degree record to reveal. Hidden fields stay committed by salted
-            Merkle hashes without leaking their values.
+            Choose which fields of a sample degree record to reveal. The record header is signed with your unlocked key
+            (preferring ML-DSA-65) and saved to your disclosure history.
           </p>
           <div className="flex flex-wrap gap-3 text-xs">
             <label className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
@@ -219,29 +316,64 @@ export function AdvancedStudioPage() {
               internal_id
             </label>
           </div>
-          <button
-            type="button"
-            disabled={!user}
-            onClick={() => void runDisclosure()}
-            className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-          >
-            Generate redacted proof
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={!user}
+              onClick={() => void runDisclosure()}
+              className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              Sign &amp; generate redacted proof
+            </button>
+            {discRes && (
+              <button
+                type="button"
+                onClick={() => void verifyCurrentDisclosure()}
+                className="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+              >
+                Verify proof publicly
+              </button>
+            )}
+          </div>
           {discErr && <div className="text-xs text-rose-700">{discErr}</div>}
+          {discVerifyMsg && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 font-mono text-[11px] text-emerald-900">
+              {discVerifyMsg}
+            </div>
+          )}
           {discRes && (
             <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-slate-900">
-                  Revealed {discRes.revealed.length} · Hidden {discRes.hidden_count} field(s)
+                  Revealed {discRes.revealed.length} · Hidden {discRes.hidden_count} field(s) · {discRes.signature_algorithm}
                 </span>
                 <StatusChip
-                  tone={discRes.proofs_verified ? 'green' : 'red'}
-                  label={discRes.proofs_verified ? 'PROOFS VERIFIED' : 'INVALID'}
+                  tone={discRes.proofs_verified && discRes.signature_valid ? 'green' : 'red'}
+                  label={discRes.proofs_verified && discRes.signature_valid ? 'SIGNED & VERIFIED' : 'INVALID'}
                 />
               </div>
               <pre className="overflow-x-auto rounded-lg bg-slate-950 p-3 font-mono text-[11px] text-emerald-300">
                 {JSON.stringify(discRes.revealed, null, 2)}
               </pre>
+            </div>
+          )}
+
+          {disclosuresQ.data && disclosuresQ.data.items.length > 0 && (
+            <div className="space-y-2 border-t border-slate-100 pt-3">
+              <div className="text-xs font-semibold text-slate-700">Saved disclosures ({disclosuresQ.data.total})</div>
+              <div className="space-y-1.5">
+                {disclosuresQ.data.items.map((d) => (
+                  <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-[11px]">
+                    <div className="font-mono text-slate-700">
+                      {d.schema_id} · {d.field_count - d.hidden_count}/{d.field_count} revealed · sha {d.bundle_sha256_hex.slice(0, 12)}…
+                    </div>
+                    <StatusChip
+                      tone={d.signature_valid ? 'green' : 'red'}
+                      label={d.signature_valid ? `${d.signature_algorithm ?? 'SIG'} VALID` : 'SIG INVALID'}
+                    />
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>
