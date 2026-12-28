@@ -92,3 +92,4 @@ See [`cloud/worker/README.md`](cloud/worker/README.md) for D1 + R2 setup with `w
 - [`docs/COMPARATIVE_ANALYSIS.md`](docs/COMPARATIVE_ANALYSIS.md) — Traditional vs. post-quantum comparative analysis
 - [`docs/DEVIATIONS.md`](docs/DEVIATIONS.md) — Spec deviations (`liboqs 0.16.0` `HQC-192` naming, Node version)
 - [`docs/FUTURE_WORK.md`](docs/FUTURE_WORK.md) — Post-prototype roadmap
+- [`docs/MTECH_RESEARCH_EXTENSIONS_SPEC.md`](docs/MTECH_RESEARCH_EXTENSIONS_SPEC.md) — Full blueprint, wiring, budgets, status tracker & IEEE/ACM/IACR bibliography for planned `R1`–`R7` research extensions

@@ -75,3 +75,16 @@ Everything implementable locally in this academic prototype is complete and veri
 - Literal `HQC-192` naming — *not feasible locally* (upstream NIST / `liboqs` dependency; mapped to `HQC-3`).
 - Independent third-party cryptographic review, constant-time auditing, and side-channel testing — *not feasible / not required for prototype*.
 
+---
+
+## Planned M.Tech Research Extensions (`R1`–`R7`)
+
+Full specification, architecture, wiring, CPU/RAM/disk budgets (≤ 1 MB file cap, ≤ \$20 / ₹2,000 budget, \$0 required), and verified IEEE/ACM/USENIX/PoPETs/IACR bibliography live in [`docs/MTECH_RESEARCH_EXTENSIONS_SPEC.md`](MTECH_RESEARCH_EXTENSIONS_SPEC.md).
+
+- [ ] **`R1` — Hybrid KEM Combiner Lab & Attack Simulator** (`KitchenSink`, `QSF`/`X-Wing`, `Dual-PRF`, lab-only `NaiveXOR`) — `PLANNED` (\$0)
+- [ ] **`R2` — Stochastic Mosca Risk Engine, Knapsack Migration Optimizer & CycloneDX 1.6 CBOM** — `PLANNED` (\$0)
+- [ ] **`R3` — Padmé Length-Hiding Envelopes & Leakage Evaluator (`E4+`)** — `PLANNED` (\$0)
+- [ ] **`R4` — Machine-Checked Formal Protocol Verification (`ProVerif`) + Mutant Attack Traces** — `PLANNED` (\$0)
+- [ ] **`R5` — Hash-Based Privacy-Preserving Predicate Disclosure (`A6+`)** — `PLANNED` (\$0)
+- [ ] **`R6` — Quantum-Safe Verifiable Secret-Shared Key Recovery (`PQ-VSS-Lite`)** — `PLANNED` (\$0)
+- [ ] **`R7` — C2SP `tlog-witness` Interop, \$0 External GitHub/Worker Witness & OpenTimestamps Anchoring (`A7+`/`E5`)** — `PLANNED` (\$0)
