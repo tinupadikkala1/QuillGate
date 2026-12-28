@@ -9,7 +9,10 @@ from ..config import Settings
 from ..core.clock import utc_now_iso
 from ..core.errors import ApiError
 from ..db.base import Database
-from ..deps import get_current_user, get_db, get_registry, get_settings, require
+from ..deps import get_audit, get_current_user, get_db, get_registry, get_settings, get_vault, require
+from ..services.audit_service import AuditService
+from ..services.key_vault import KeyVault
+from ..services.maintenance_worker import run_maintenance_sweep
 
 router = APIRouter(prefix="/api/v1", tags=["dashboard"])
 
@@ -158,3 +161,15 @@ async def system_info(
         "policy_version": int(pol["version"]) if pol else 0,
         "max_upload_bytes": cfg.max_upload_bytes,
     }
+
+
+@router.post("/admin/maintenance/run")
+async def trigger_maintenance_sweep(
+    _user: dict[str, Any] = Depends(require("audit.seal")),
+    cfg: Settings = Depends(get_settings),
+    reg: AlgorithmRegistry = Depends(get_registry),
+    db: Database = Depends(get_db),
+    vault: KeyVault = Depends(get_vault),
+    audit: AuditService = Depends(get_audit),
+) -> dict[str, Any]:
+    return await run_maintenance_sweep(db, cfg, reg, vault, audit)

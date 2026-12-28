@@ -30,6 +30,13 @@ export function SystemInfoPage() {
   const { user, authFetch, hasPermission } = useAuth();
   const [headerResults, setHeaderResults] = useState<Array<{ name: string; value: string | null }> | null>(null);
   const [headerLoading, setHeaderLoading] = useState(false);
+  const [maintLoading, setMaintLoading] = useState(false);
+  const [maintResult, setMaintResult] = useState<{
+    checked_at: string;
+    expiring_keys_flagged: number;
+    epochs_sealed: number;
+    pending_audit_after: number;
+  } | null>(null);
 
   const canAdmin = !!user && hasPermission('key.admin');
 
@@ -47,6 +54,21 @@ export function SystemInfoPage() {
       setHeaderResults(rows);
     } finally {
       setHeaderLoading(false);
+    }
+  };
+
+  const runMaintenance = async () => {
+    setMaintLoading(true);
+    try {
+      const res = await authFetch<{
+        checked_at: string;
+        expiring_keys_flagged: number;
+        epochs_sealed: number;
+        pending_audit_after: number;
+      }>('/admin/maintenance/run', { method: 'POST' });
+      setMaintResult(res);
+    } finally {
+      setMaintLoading(false);
     }
   };
 
@@ -226,6 +248,36 @@ export function SystemInfoPage() {
                 </div>
               </div>
             ))}
+          </div>
+        )}
+      </div>
+
+      {/* Maintenance & Auto-Sealing Worker */}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">Maintenance &amp; Auto-Sealing Worker</h2>
+            <p className="mt-0.5 text-xs text-slate-600">
+              Scans active keys for expiry within 30 days (raising deduplicated alerts) and seals pending A9 audit
+              epochs.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={maintLoading}
+            onClick={() => void runMaintenance()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${maintLoading ? 'animate-spin' : ''}`} />
+            {maintLoading ? 'Running sweep…' : 'Run maintenance sweep'}
+          </button>
+        </div>
+        {maintResult && (
+          <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
+            Checked at <span className="font-mono">{maintResult.checked_at}</span> · Flagged{' '}
+            <strong>{maintResult.expiring_keys_flagged}</strong> expiring key(s) · Sealed{' '}
+            <strong>{maintResult.epochs_sealed}</strong> epoch(s) · Pending audit entries:{' '}
+            <strong>{maintResult.pending_audit_after}</strong>.
           </div>
         )}
       </div>
