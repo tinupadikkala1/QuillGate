@@ -930,11 +930,21 @@ class DocumentService:
         rev_doc = await self.db.fetch_one(
             "SELECT id FROM revocations WHERE entity_type = 'document' AND entity_id = ?", (doc["id"],)
         )
-        pkg_bytes = await self.storage.get(doc["package_object_key"])
+        pkg_key = (
+            wrap["package_object_key"]
+            if (wrap is not None and wrap.get("package_object_key"))
+            else doc["package_object_key"]
+        )
+        expected_payload_sha = (
+            wrap["payload_sha256_hex"]
+            if (wrap is not None and wrap.get("payload_sha256_hex"))
+            else doc["payload_sha256_hex"]
+        )
+        pkg_bytes = await self.storage.get(pkg_key)
         vctx = VerifyContext(
             package_bytes=pkg_bytes,
             stored_manifest_json=doc["manifest_json"],
-            stored_payload_sha256_hex=doc["payload_sha256_hex"],
+            stored_payload_sha256_hex=expected_payload_sha,
             verifying_institution_id=user["institution_id"],
             sender_institution_status=str(sender_inst["status"]) if sender_inst else "unknown",
             document_status=doc["status"],

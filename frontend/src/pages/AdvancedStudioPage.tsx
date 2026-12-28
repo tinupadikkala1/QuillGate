@@ -85,7 +85,8 @@ export function AdvancedStudioPage() {
   const [inspectRes, setInspectRes] = useState<Record<string, unknown> | null>(null);
   const [inspectErr, setInspectErr] = useState<string | null>(null);
   const [migTargetProfile, setMigTargetProfile] = useState<number>(2);
-  const [migRes, setMigRes] = useState<{ id: string; status: string; target_profile_name: string; migrated_count: number; total_ms: number; total_bytes: number; items: Array<{ document_id: string; status: string; error_code?: string; generation?: number; witness_algorithms?: string[] }> } | null>(null);
+  const [migMode, setMigMode] = useState<'rewrap' | 'reencrypt'>('rewrap');
+  const [migRes, setMigRes] = useState<{ id: string; mode?: string; status: string; target_profile_name: string; migrated_count: number; total_ms: number; total_bytes: number; items: Array<{ document_id: string; status: string; error_code?: string; generation?: number; witness_algorithms?: string[] }> } | null>(null);
   const [migErr, setMigErr] = useState<string | null>(null);
 
   const cloudQ = useQuery({
@@ -120,18 +121,19 @@ export function AdvancedStudioPage() {
     setMigErr(null);
     setMigRes(null);
     try {
-      const res = await authFetch<{ id: string; status: string; target_profile_name: string; migrated_count: number; total_ms: number; total_bytes: number; items: Array<{ document_id: string; status: string; error_code?: string; generation?: number; witness_algorithms?: string[] }> }>('/migrations/rewrap', {
+      const res = await authFetch<{ id: string; mode?: string; status: string; target_profile_name: string; migrated_count: number; total_ms: number; total_bytes: number; items: Array<{ document_id: string; status: string; error_code?: string; generation?: number; witness_algorithms?: string[] }> }>('/migrations/rewrap', {
         method: 'POST',
         body: JSON.stringify({
           document_ids: [inspectDocId.trim()],
           target_profile_id: migTargetProfile,
+          mode: migMode,
         }),
       });
       setMigRes(res);
       void migrationsQ.refetch();
       void runInspect();
     } catch (e) {
-      setMigErr(e instanceof Error ? e.message : 'Re-wrap migration failed. Unlock old KEM and target signing keys first.');
+      setMigErr(e instanceof Error ? e.message : 'Migration failed. Unlock old KEM and target signing keys first.');
     }
   };
 
@@ -451,6 +453,14 @@ export function AdvancedStudioPage() {
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <select
+                value={migMode}
+                onChange={(e) => setMigMode(e.target.value as 'rewrap' | 'reencrypt')}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800"
+              >
+                <option value="rewrap">rewrap (DEK only)</option>
+                <option value="reencrypt">reencrypt (new DEK + chunks)</option>
+              </select>
+              <select
                 value={migTargetProfile}
                 onChange={(e) => setMigTargetProfile(Number(e.target.value))}
                 className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800"
@@ -467,7 +477,7 @@ export function AdvancedStudioPage() {
                 onClick={() => void runRewrap()}
                 className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
               >
-                Re-wrap DEK to profile
+                Run {migMode} migration
               </button>
             </div>
             {migErr && <div className="text-xs text-rose-700">{migErr}</div>}

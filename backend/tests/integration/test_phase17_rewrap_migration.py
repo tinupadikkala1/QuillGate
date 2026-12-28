@@ -150,14 +150,31 @@ async def test_a4_live_rewrap_classical_to_hybrid_and_tamper(tmp_path: Path) -> 
             dl = await client.get(f"/api/v1/documents/{did}/plaintext", headers=hb)
             assert dl.status_code == 200 and dl.content == payload
 
-            # Migrations list persisted
-            m_list = (await client.get("/api/v1/migrations", headers=hb)).json()
-            assert m_list["total"] == 1 and m_list["items"][0]["id"] == mj["id"]
+            # Now migrate gen 2 -> gen 3 with mode='reencrypt' (fresh DEK + private chunk copy)
+            mig_re = await client.post(
+                "/api/v1/migrations/run",
+                headers=hb,
+                json={"document_ids": [did], "target_profile_id": 7, "mode": "reencrypt"},
+            )
+            assert mig_re.status_code == 201, mig_re.text
+            mr = mig_re.json()
+            assert mr["mode"] == "reencrypt" and mr["status"] == "COMPLETED"
+            assert mr["items"][0]["generation"] == 3 and mr["items"][0]["private_copy"] is True
+            assert mr["total_bytes"] > mj["total_bytes"]
 
-            # Tampering with witness signature fails CHK-07 verification closed
+            vr3 = await client.post(f"/api/v1/documents/{did}/verify", headers=hb)
+            assert vr3.status_code == 200 and vr3.json()["overall"] == "verified", vr3.text
+            dl3 = await client.get(f"/api/v1/documents/{did}/plaintext", headers=hb)
+            assert dl3.status_code == 200 and dl3.content == payload
+
+            # Migrations list persisted both rewrap and reencrypt
+            m_list = (await client.get("/api/v1/migrations", headers=hb)).json()
+            assert m_list["total"] == 2 and {m["mode"] for m in m_list["items"]} == {"rewrap", "reencrypt"}
+
+            # Tampering with latest witness signature fails CHK-07 verification closed
             await app.state.db.execute(
-                "UPDATE document_signatures SET signature_b64u = 'AAAA' WHERE document_id = ? AND kind = 'witness' AND algorithm = 'ML-DSA-65'",
-                (did,),
+                "UPDATE document_signatures SET signature_b64u = 'AAAA' WHERE document_id = ? AND kind = 'witness' AND migration_id = ?",
+                (did, mr["id"]),
             )
             vr_bad = await client.post(f"/api/v1/documents/{did}/verify", headers=hb)
             assert vr_bad.status_code == 200 and vr_bad.json()["overall"] == "failed"

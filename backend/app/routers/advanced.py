@@ -7,9 +7,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 from pqdx_core.algorithms import AlgorithmRegistry
 from pqdx_core.batch import build_batch_header, build_batch_proofs, header_bytes
-from pqdx_core.canonical import b64u_decode, b64u_encode, canonical_json, lp, sha256, u32
-from pqdx_core.envelope_core import derive_kek, unwrap_dek, wrap_dek
+from pqdx_core.canonical import b64u_decode, b64u_encode, canonical_json, hex_decode, lp, sha256, u32
+from pqdx_core.envelope_core import decrypt_chunks, derive_kek, encrypt_chunks, unwrap_dek, wrap_dek
 from pqdx_core.evidence import evidence_hash_hex, seal_hash_hex, snapshot_hash_hex, validate_chain
+from pqdx_core.package import build_package, parse_package
 from pqdx_core.profiles import get_profile, is_profile_enabled
 from pqdx_core.redaction import build_record, build_revealed_entries, verify_revealed_entries
 from pqdx_core.signing import (
@@ -31,10 +32,11 @@ from ..core.clock import utc_now_iso
 from ..core.errors import ApiError, KeyLockedError
 from ..core.ids import new_id
 from ..db.base import Database, Stmt
-from ..deps import get_audit, get_current_user, get_db, get_registry, get_settings, get_vault, require
+from ..deps import get_audit, get_current_user, get_db, get_registry, get_settings, get_storage, get_vault, require
 from ..services.audit_service import AuditService
 from ..services.key_service import PLATFORM_INST_ID
 from ..services.key_vault import KeyVault
+from ..storage.base import ObjectStorage
 
 router = APIRouter(prefix="/api/v1", tags=["advanced"])
 
@@ -568,6 +570,7 @@ async def inspect_document_envelope(
 class RewrapMigrationIn(Base):
     document_ids: list[str] = Field(min_length=1, max_length=25)
     target_profile_id: int = Field(ge=1, le=7)
+    mode: str = Field(default="rewrap", pattern=r"^(rewrap|reencrypt)$")
 
 
 @router.get("/migrations")
@@ -584,6 +587,7 @@ async def list_migrations(
 
 
 @router.post("/migrations/rewrap", status_code=201)
+@router.post("/migrations/run", status_code=201)
 async def run_rewrap_migration(
     body: RewrapMigrationIn,
     user: dict[str, Any] = Depends(require("doc.recipient_actions")),
@@ -591,6 +595,7 @@ async def run_rewrap_migration(
     reg: AlgorithmRegistry = Depends(get_registry),
     vault: KeyVault = Depends(get_vault),
     audit: AuditService = Depends(get_audit),
+    storage: ObjectStorage = Depends(get_storage),
 ) -> dict[str, Any]:
     enabled, reason = is_profile_enabled(body.target_profile_id, reg.enabled_kem_names(), reg.enabled_sig_names())
     if not enabled:
@@ -635,8 +640,8 @@ async def run_rewrap_migration(
     unique_doc_ids = list(dict.fromkeys(body.document_ids))
     await db.execute(
         "INSERT INTO envelope_migrations (id, institution_id, started_by_user_id, mode, target_profile_id, "
-        "status, started_at, document_count) VALUES (?, ?, ?, 'rewrap', ?, 'RUNNING', ?, ?)",
-        (mig_id, inst_id, user["id"], body.target_profile_id, started_at, len(unique_doc_ids)),
+        "status, started_at, document_count) VALUES (?, ?, ?, ?, ?, 'RUNNING', ?, ?)",
+        (mig_id, inst_id, user["id"], body.mode, body.target_profile_id, started_at, len(unique_doc_ids)),
     )
 
     witness_bodies: dict[str, dict[str, Any]] = {}
@@ -697,7 +702,34 @@ async def run_rewrap_migration(
                 b64u_decode(old_wrap["wrap_nonce_b64u"]),
             )
 
-            # Re-wrap DEK under target profile KEM keys (verify.py uses recipient inst_id as sender for gen > 1)
+            # Optionally re-encrypt payload chunks under a fresh DEK into a private copy
+            new_gen = old_gen + 1
+            active_dek = dek
+            priv_obj_key: str | None = old_wrap.get("package_object_key")
+            priv_payload_sha: str | None = old_wrap.get("payload_sha256_hex")
+            extra_bytes = 0
+            if body.mode == "reencrypt":
+                src_key = old_wrap.get("package_object_key") or doc["package_object_key"]
+                old_pkg = parse_package(await storage.get(src_key))
+                m_obj = old_pkg.header["manifest"]
+                n_prefix = b64u_decode(m_obj["payload"]["nonce_prefix_b64u"])
+                m_hash = hex_decode(doc["manifest_hash_hex"], 32)
+                cc = int(m_obj["payload"]["chunk_count"])
+                pt_chunks = list(decrypt_chunks(dek, n_prefix, doc_id, m_hash, old_pkg.payload, cc))
+                active_dek = os.urandom(32)
+                new_payload = b"".join(encrypt_chunks(active_dek, n_prefix, doc_id, m_hash, pt_chunks))
+                new_pkg = build_package(
+                    profile_id=int(m_obj["profile"]["id"]),
+                    policy_version=int(m_obj["policy_version"]),
+                    header=old_pkg.header,
+                    payload=new_payload,
+                )
+                priv_obj_key = f"packages/{inst_id}/{doc_id}.gen{new_gen}.pqdx"
+                priv_payload_sha = sha256(new_payload).hex()
+                await storage.put(priv_obj_key, new_pkg)
+                extra_bytes = len(new_payload)
+
+            # Wrap active DEK under target profile KEM keys (verify.py uses recipient inst_id as sender for gen > 1)
             new_cts: list[bytes] = []
             new_sss: list[bytes] = []
             for i, kalg in enumerate(target_prof.kem):
@@ -706,8 +738,7 @@ async def run_rewrap_migration(
                 new_sss.append(ss)
             new_kek = derive_kek(new_sss, target_prof.name, doc_id, inst_id, inst_id, target_kem_ids[0], new_cts, target_kem_pks)
             new_nonce = os.urandom(12)
-            new_wdek = wrap_dek(new_kek, dek, doc_id, inst_id, new_nonce)
-            new_gen = old_gen + 1
+            new_wdek = wrap_dek(new_kek, active_dek, doc_id, inst_id, new_nonce)
             new_wrap_id = new_id()
             new_wdek_b64u = b64u_encode(new_wdek)
             now = utc_now_iso()
@@ -716,6 +747,7 @@ async def run_rewrap_migration(
                 "v": 2,
                 "doc_id": doc_id,
                 "migration_id": mig_id,
+                "mode": body.mode,
                 "old_profile_id": old_prof_id,
                 "target_profile_id": body.target_profile_id,
                 "generation": new_gen,
@@ -735,14 +767,14 @@ async def run_rewrap_migration(
             )
 
             elapsed_ms = round((time.perf_counter() - t0) * 1000, 3)
-            b_proc = len(new_wdek) + sum(len(c) for c in new_cts)
+            b_proc = len(new_wdek) + sum(len(c) for c in new_cts) + extra_bytes
             stmts: list[Stmt] = [
                 Stmt("UPDATE key_wraps SET is_current = 0 WHERE id = ?", (old_wrap["id"],)),
                 Stmt(
                     "INSERT INTO key_wraps (id, document_id, recipient_institution_id, is_sender_copy, generation, "
                     "profile_id, kem_key_ids_json, kem_algorithms_json, kem_ciphertexts_json, wrap_nonce_b64u, "
-                    "wrapped_dek_b64u, is_current, migration_id, created_at) "
-                    "VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                    "wrapped_dek_b64u, is_current, migration_id, package_object_key, payload_sha256_hex, created_at) "
+                    "VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
                     (
                         new_wrap_id,
                         doc_id,
@@ -755,6 +787,8 @@ async def run_rewrap_migration(
                         b64u_encode(new_nonce),
                         new_wdek_b64u,
                         mig_id,
+                        priv_obj_key,
+                        priv_payload_sha,
                         now,
                     ),
                 ),
@@ -794,12 +828,14 @@ async def run_rewrap_migration(
                 {
                     "document_id": doc_id,
                     "status": "DONE",
+                    "mode": body.mode,
                     "old_profile_id": old_prof_id,
                     "target_profile_id": body.target_profile_id,
                     "generation": new_gen,
                     "new_wrap_id": new_wrap_id,
                     "elapsed_ms": elapsed_ms,
                     "bytes_processed": b_proc,
+                    "private_copy": bool(body.mode == "reencrypt"),
                     "witness_algorithms": [c.algorithm for c in w_comps],
                 }
             )
@@ -827,6 +863,7 @@ async def run_rewrap_migration(
         entity_type="migration",
         entity_id=mig_id,
         payload={
+            "mode": body.mode,
             "target_profile_id": body.target_profile_id,
             "status": final_status,
             "migrated_count": done_n,
@@ -836,7 +873,7 @@ async def run_rewrap_migration(
     )
     return {
         "id": mig_id,
-        "mode": "rewrap",
+        "mode": body.mode,
         "target_profile_id": body.target_profile_id,
         "target_profile_name": target_prof.name,
         "status": final_status,
