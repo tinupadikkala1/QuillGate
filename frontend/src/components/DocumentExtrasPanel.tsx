@@ -85,6 +85,33 @@ export function DocumentExtrasPanel({ docId, myRole }: Props) {
     },
   });
 
+  const [sealStatus, setSealStatus] = useState<string | null>(null);
+
+  const createSealMut = useMutation({
+    mutationFn: () => authFetch<{ seq: number; algorithm: string }>(`/documents/${docId}/seals`, { method: 'POST' }),
+    onSuccess: (res) => {
+      setErr(null);
+      setMsg(`Created archival seal #${res.seq} (${res.algorithm}).`);
+      void qc.invalidateQueries({ queryKey: ['doc-seals', docId] });
+    },
+    onError: (e: Error) => {
+      setMsg(null);
+      setErr(e.message);
+    },
+  });
+
+  const verifySealsMut = useMutation({
+    mutationFn: () => authFetch<{ status: string; seal_count: number }>(`/documents/${docId}/seals/verify`),
+    onSuccess: (res) => {
+      setErr(null);
+      setSealStatus(res.status);
+    },
+    onError: (e: Error) => {
+      setMsg(null);
+      setErr(e.message);
+    },
+  });
+
   return (
     <div className="space-y-4">
       {msg && (
@@ -157,6 +184,32 @@ export function DocumentExtrasPanel({ docId, myRole }: Props) {
               ))
             )}
           </div>
+          {sealsQ.data?.slh_dsa_available && (
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                disabled={createSealMut.isPending}
+                onClick={() => createSealMut.mutate()}
+                className="flex-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+              >
+                {createSealMut.isPending ? 'Sealing…' : (sealsQ.data?.total ?? 0) > 0 ? 'Renew seal' : 'Create SLH-DSA seal'}
+              </button>
+              <button
+                type="button"
+                disabled={verifySealsMut.isPending}
+                onClick={() => verifySealsMut.mutate()}
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              >
+                Verify chain
+              </button>
+            </div>
+          )}
+          {sealStatus && (
+            <StatusChip
+              tone={sealStatus === 'valid' ? 'green' : sealStatus === 'renewal_due' ? 'amber' : 'red'}
+              label={`Chain: ${sealStatus}`}
+            />
+          )}
         </div>
 
         {/* A8 Addenda */}
