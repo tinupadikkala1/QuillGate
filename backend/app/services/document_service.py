@@ -10,7 +10,8 @@ from typing import Any
 
 from pqdx_core.algorithms import AlgorithmRegistry
 from pqdx_core.canonical import b64u_decode, b64u_encode, canonical_json, hex_decode, sha256
-from pqdx_core.envelope_core import decrypt_chunks, derive_kek, encrypt_chunks, split_plaintext, unwrap_dek, wrap_dek
+from pqdx_core.combiners import DEFAULT_COMBINER, derive_kek_with_combiner, validate_combiner_for_profile
+from pqdx_core.envelope_core import decrypt_chunks, encrypt_chunks, split_plaintext, unwrap_dek, wrap_dek
 from pqdx_core.manifest import build_manifest, manifest_bytes_and_hash
 from pqdx_core.package import build_package, parse_package
 from pqdx_core.policy_rules import Policy, policy_in_force, profile_allowed
@@ -204,6 +205,7 @@ class DocumentService:
         profile_id: int | None,
         shelf_life_years: int | None,
         urgency: str = "normal",
+        combiner: str = DEFAULT_COMBINER,
     ) -> dict[str, Any]:
         doc = await self.db.fetch_one("SELECT * FROM documents WHERE id = ?", (doc_id,))
         if doc is None or doc["sender_institution_id"] != user["institution_id"]:
@@ -298,6 +300,10 @@ class DocumentService:
             reasons.append(f"Risk warning: {check['reason']}")
 
         profile = get_profile(chosen_pid)
+        try:
+            validate_combiner_for_profile(combiner, profile.kem, allow_lab_only=False)
+        except ValueError as exc:
+            raise ApiError("INVALID_COMBINER", str(exc), {"combiner": combiner, "profile_id": chosen_pid})
 
         # Key coverage
         sender_key_ids: list[str] = []
@@ -377,13 +383,14 @@ class DocumentService:
                 Stmt("DELETE FROM approvals WHERE document_id = ?", (doc_id,)),
                 Stmt("DELETE FROM document_signatures WHERE document_id = ? AND kind = 'cosign'", (doc_id,)),
                 Stmt(
-                    "UPDATE documents SET status = ?, profile_id = ?, policy_version = ?, "
+                    "UPDATE documents SET status = ?, profile_id = ?, policy_version = ?, combiner = ?, "
                     "manifest_json = ?, manifest_hash_hex = ?, chunk_size = ?, chunk_count = ?, "
                     "nonce_prefix_b64u = ?, prepared_at = ? WHERE id = ?",
                     (
                         next_status,
                         chosen_pid,
                         policy.version,
+                        combiner,
                         m_bytes.decode("utf-8"),
                         m_hash_hex,
                         self.settings.chunk_size_bytes,
@@ -548,22 +555,36 @@ class DocumentService:
                     ct, ss = self.registry.get_kem(profile.kem[i]).encaps(pk)
                     cts.append(ct)
                     sss.append(ss)
-                kek = derive_kek(sss, profile.name, doc_id, user["institution_id"], inst_id, kem_ids[0], cts, pks)
+                doc_combiner = str(doc["combiner"] or DEFAULT_COMBINER)
+                kek = derive_kek_with_combiner(
+                    doc_combiner,
+                    sss,
+                    profile.name,
+                    doc_id,
+                    user["institution_id"],
+                    inst_id,
+                    kem_ids[0],
+                    cts,
+                    pks,
+                    kem_algs=profile.kem,
+                    allow_lab_only=False,
+                )
                 wnonce = os.urandom(12)
                 wdek = wrap_dek(kek, dek, doc_id, inst_id, wnonce)
                 ct_b64u = [b64u_encode(c) for c in cts]
                 wrap_stmts.append(
                     Stmt(
                         "INSERT INTO key_wraps (id, document_id, recipient_institution_id, is_sender_copy, "
-                        "generation, profile_id, kem_key_ids_json, kem_algorithms_json, kem_ciphertexts_json, "
+                        "generation, profile_id, combiner, kem_key_ids_json, kem_algorithms_json, kem_ciphertexts_json, "
                         "wrap_nonce_b64u, wrapped_dek_b64u, is_current, created_at) "
-                        "VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 1, ?)",
+                        "VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
                         (
                             new_id(),
                             doc_id,
                             inst_id,
                             1 if is_sender else 0,
                             profile_id,
+                            doc_combiner,
                             json.dumps(kem_ids),
                             json.dumps(list(profile.kem)),
                             json.dumps(ct_b64u),
@@ -575,6 +596,7 @@ class DocumentService:
                 )
                 return {
                     "recipient_institution_id": inst_id,
+                    "combiner": doc_combiner,
                     "kem_key_ids": kem_ids,
                     "kem_algorithms": list(profile.kem),
                     "kem_ciphertexts_b64u": ct_b64u,
@@ -942,6 +964,7 @@ class DocumentService:
             wrap_dict = {
                 "profile_id": int(wrap["profile_id"]),
                 "generation": int(wrap["generation"]),
+                "combiner": str(wrap.get("combiner") or DEFAULT_COMBINER),
                 "kem_key_ids": kem_ids,
                 "kem_algorithms": json.loads(wrap["kem_algorithms_json"]),
                 "kem_ciphertexts_b64u": json.loads(wrap["kem_ciphertexts_json"]),
@@ -1162,7 +1185,8 @@ class DocumentService:
             if int(wrap.get("generation", 1)) > 1
             else manifest["sender"]["institution_id"]
         )
-        kek = derive_kek(
+        kek = derive_kek_with_combiner(
+            str(wrap.get("combiner") or DEFAULT_COMBINER),
             sss,
             wrap_prof.name,
             doc_id,
@@ -1171,6 +1195,8 @@ class DocumentService:
             wrap["kem_key_ids"][0],
             cts,
             vctx.recipient_kem_public_keys,
+            kem_algs=wrap_prof.kem,
+            allow_lab_only=False,
         )
         dek = unwrap_dek(
             kek,

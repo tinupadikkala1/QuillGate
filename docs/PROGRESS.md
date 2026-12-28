@@ -3,7 +3,7 @@
 This file tracks what has been completed (with commit hashes) and any optional future work against `MASTER_SPEC_v1.1.0.md`.
 
 **Last updated:** 2026-12-28  
-**Current test status:** 175 backend tests passing live on `liboqs 0.16.0` (0 skipped) · Live 7-profile A11 fuzzer **154/154 (`1000/1000`, 0 accepted)** · Static audit **62 files / 0 blocking** · Frontend `tsc --noEmit && vite build` clean
+**Current test status:** 176 backend tests passing live on `liboqs 0.16.0` (0 skipped) · Live 7-profile A11 fuzzer **154/154 (`1000/1000`, 0 accepted)** · Static audit **64 files / 0 blocking** · Frontend `tsc --noEmit && vite build` clean
 
 ---
 
@@ -81,7 +81,7 @@ Everything implementable locally in this academic prototype is complete and veri
 
 Full specification, architecture, wiring, CPU/RAM/disk budgets (≤ 1 MB file cap, ≤ \$20 / ₹2,000 budget, \$0 required), and verified IEEE/ACM/USENIX/PoPETs/IACR bibliography live in [`docs/MTECH_RESEARCH_EXTENSIONS_SPEC.md`](MTECH_RESEARCH_EXTENSIONS_SPEC.md).
 
-- [ ] **`R1` — Hybrid KEM Combiner Lab & Attack Simulator** (`KitchenSink`, `QSF`/`X-Wing`, `Dual-PRF`, lab-only `NaiveXOR`) — `PLANNED` (\$0)
+- [x] **`R1` — Hybrid KEM Combiner Lab & Attack Simulator** (`KitchenSink`, `QSF`/`X-Wing`, `Dual-PRF`, lab-only `NaiveXOR`) — `DONE` (\$0) — Added `pqdx_core/combiners.py`, additive migration `0002_r1_combiners.sql`, `app/routers/combiners.py`, wired `prepare`/`send`/`verify`/`decrypt` with fail-closed `INVALID_COMBINER` (409), added `KemCombinerLab.tsx` tab in `ParameterLabPage` + combiner selector in `NewDocumentPage`, and verified live on `liboqs 0.16.0` in `test_r1_combiners.py` (`QSF` omits 1,088 B `ML-KEM-768` ct; `LAB-NaiveXOR` caught by `ATK-01..ATK-05` & blocked from real sends).
 - [ ] **`R2` — Stochastic Mosca Risk Engine, Knapsack Migration Optimizer & CycloneDX 1.6 CBOM** — `PLANNED` (\$0)
 - [ ] **`R3` — Padmé Length-Hiding Envelopes & Leakage Evaluator (`E4+`)** — `PLANNED` (\$0)
 - [ ] **`R4` — Machine-Checked Formal Protocol Verification (`ProVerif`) + Mutant Attack Traces** — `PLANNED` (\$0)

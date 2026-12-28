@@ -117,6 +117,7 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
     from .routers import benchmarks as benchmarks_router
     from .routers import security_tests as security_tests_router
     from .routers import advanced as advanced_router
+    from .routers import combiners as combiners_router
     from .routers import fuzz as fuzz_router
     from .routers import tlog as tlog_router
     from .routers import users as users_router
@@ -137,6 +138,7 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
     app.include_router(benchmarks_router.router)
     app.include_router(security_tests_router.router)
     app.include_router(advanced_router.router)
+    app.include_router(combiners_router.router)
     app.include_router(fuzz_router.router)
 
     app.add_middleware(

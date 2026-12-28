@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { BarChart3, Layers, Shield } from 'lucide-react';
 import { apiFetch, type ProfileItem } from '../api/client';
+import { KemCombinerLab } from '../components/KemCombinerLab';
 import { ProfileChip, StatusChip } from '../components/ui/Chip';
 
 const SIZE_PRESETS = [
@@ -13,6 +14,7 @@ const SIZE_PRESETS = [
 ];
 
 export function ParameterLabPage() {
+  const [tab, setTab] = useState<'profiles' | 'combiners'>('profiles');
   const [docSize, setDocSize] = useState<number>(100 * 1024);
 
   const profilesQ = useQuery({
@@ -38,15 +40,39 @@ export function ParameterLabPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Parameter Lab (E2)</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Parameter Lab (E2 / R1)</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Compare cryptographic overhead, security rank, and payload expansion across every PQDX profile for a chosen
-            document size.
+            Compare cryptographic overhead, security rank, and hybrid KEM combiners across every PQDX profile.
           </p>
         </div>
         <StatusChip tone="blue" label={`${rows.filter((r) => r.enabled).length} / ${rows.length} Enabled`} />
       </div>
 
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
+        <button
+          type="button"
+          onClick={() => setTab('profiles')}
+          className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+            tab === 'profiles' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+          }`}
+        >
+          Profiles &amp; Overhead (E2)
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('combiners')}
+          className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+            tab === 'combiners' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+          }`}
+        >
+          KEM Combiners &amp; Attacks (R1)
+        </button>
+      </div>
+
+      {tab === 'combiners' ? (
+        <KemCombinerLab />
+      ) : (
+      <>
       {/* Document size selector */}
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -175,6 +201,8 @@ export function ParameterLabPage() {
           </table>
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 }

@@ -8,7 +8,8 @@ from .algorithms import AlgorithmRegistry
 from .batch import verify_batch_inclusion
 from .canonical import b64u_decode, canonical_json, hex_decode, sha256
 from .cosign import VerifiedCosig, evaluate_threshold
-from .envelope_core import decrypt_chunks, derive_kek, unwrap_dek
+from .combiners import DEFAULT_COMBINER, derive_kek_with_combiner
+from .envelope_core import decrypt_chunks, unwrap_dek
 from .evidence import validate_chain
 from .manifest import manifest_bytes_and_hash
 from .package import PackageInvalid, parse_package
@@ -369,7 +370,10 @@ def verify_package(registry: AlgorithmRegistry, ctx: VerifyContext) -> VerifyRep
                 ):
                     if matching_wrap.get(field_name) != wrap.get(field_name):
                         raise ValueError(f"package header key_wrap mismatch on {field_name}")
+                if "combiner" in matching_wrap and (matching_wrap.get("combiner") or DEFAULT_COMBINER) != (wrap.get("combiner") or DEFAULT_COMBINER):
+                    raise ValueError("package header key_wrap mismatch on combiner")
             wrap_profile = get_profile(int(wrap["profile_id"]))
+            wrap_combiner = str(wrap.get("combiner") or DEFAULT_COMBINER)
             shared_secrets: list[bytes] = []
             cts = [b64u_decode(c) for c in wrap["kem_ciphertexts_b64u"]]
             for i, alg in enumerate(wrap_profile.kem):
@@ -377,7 +381,8 @@ def verify_package(registry: AlgorithmRegistry, ctx: VerifyContext) -> VerifyRep
                 ss = kem_alg.decaps(ctx.recipient_kem_secrets[i], cts[i])
                 shared_secrets.append(ss)
             sender_for_kek = ctx.verifying_institution_id if int(wrap.get("generation", 1)) > 1 else sender_id
-            kek = derive_kek(
+            kek = derive_kek_with_combiner(
+                wrap_combiner,
                 shared_secrets,
                 wrap_profile.name,
                 doc_id,
@@ -386,6 +391,8 @@ def verify_package(registry: AlgorithmRegistry, ctx: VerifyContext) -> VerifyRep
                 wrap["kem_key_ids"][0],
                 cts,
                 ctx.recipient_kem_public_keys,
+                kem_algs=wrap_profile.kem,
+                allow_lab_only=False,
             )
             dek = unwrap_dek(
                 kek,

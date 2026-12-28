@@ -57,6 +57,7 @@ export function NewDocumentPage() {
   const [uploaded, setUploaded] = useState<UploadedDoc | null>(null);
   const [selectedRecs, setSelectedRecs] = useState<string[]>([]);
   const [profileId, setProfileId] = useState<number>(2);
+  const [combiner, setCombiner] = useState<string>('PQDX2-KitchenSink');
   const [prepared, setPrepared] = useState<PrepareRes | null>(null);
   const [sent, setSent] = useState<SendRes | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -104,6 +105,7 @@ export function NewDocumentPage() {
         body: JSON.stringify({
           recipient_institution_ids: selectedRecs,
           profile_id: profileId,
+          combiner,
         }),
       }),
     onSuccess: (res) => {
@@ -334,6 +336,25 @@ export function NewDocumentPage() {
                 </button>
               ))}
             </div>
+          </div>
+
+          <div>
+            <div className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+              KEM Combiner (R1)
+            </div>
+            <select
+              value={combiner}
+              onChange={(e) => setCombiner(e.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 sm:w-96"
+            >
+              <option value="PQDX2-KitchenSink">PQDX2-KitchenSink — Default HKDF-SHA256 (all transcripts)</option>
+              <option value="PQDX2-QSF">PQDX2-QSF — X-Wing style SHA3-256 (omits C2PRI ML-KEM ct)</option>
+              <option value="PQDX2-DualPRF">PQDX2-DualPRF — Symmetric HMAC-SHA256 dual-PRF cascade</option>
+            </select>
+            <p className="mt-1 text-[11px] text-slate-500">
+              <code>PQDX2-QSF</code> requires a 2-component hybrid profile with ML-KEM (e.g., HYBRID or CROSS_DUAL). Lab-only{' '}
+              <code>LAB-NaiveXOR</code> is blocked from real sends.
+            </p>
           </div>
 
           <div className="flex justify-between">
