@@ -177,9 +177,10 @@ async def test_live_liboqs_pqc_full_lifecycle(tmp_path: Path) -> None:
             add = await client.post(f"/api/v1/documents/{hybrid_doc_id}/addenda", headers=ha, json={"action": "add", "note": "Archival copy"})
             assert add.status_code == 201 and add.json()["signature_algorithm"] == "ML-DSA-65" and add.json()["signature_valid"] is True
 
-            # 7. A7 ML-DSA-65 transparency log verification
+            # 7. A7 ML-DSA-65 transparency log + local witness co-signature verification
             tl = (await client.get("/api/v1/tlog/verify")).json()
-            assert tl["ok"] is True and tl["signature_valid"] is True
+            assert tl["ok"] is True and tl["signature_valid"] is True and tl["witness_signature_valid"] is True
+            assert tl["witness_algorithm"] == "ML-DSA-65"
 
             # 8. C11 real PQ benchmarks run across all 7 enabled profiles
             br = await client.post("/api/v1/benchmarks/run", headers=ph, json={"iterations": 2, "warmup": 0})

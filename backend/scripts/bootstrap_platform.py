@@ -69,11 +69,12 @@ async def bootstrap(cfg: Settings | None = None, *, require_liboqs: bool = True)
         else:
             admin_uid = str(admin_user["id"])
 
-        # 3. Platform keys (admin_sig, tlog_sig, archive_sig if available)
+        # 3. Platform keys (admin_sig, tlog_sig, witness_sig, archive_sig if available)
         admin_alg = "ML-DSA-65" if "ML-DSA-65" in registry.enabled_sig_names() else "ECDSA-P256"
         for purpose, alg in (
             ("admin_sig", admin_alg),
             ("tlog_sig", admin_alg),
+            ("witness_sig", admin_alg),
             ("archive_sig", "SLH-DSA-SHA2-128s"),
         ):
             existing_k = await db.fetch_one(

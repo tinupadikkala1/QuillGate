@@ -11,6 +11,10 @@ interface SthData {
   timestamp: string | null;
   signature_algorithm?: string;
   signature_valid: boolean;
+  witness_key_id?: string | null;
+  witness_algorithm?: string | null;
+  witness_signature_valid?: boolean | null;
+  witness_mode?: string;
 }
 
 interface TlogEntry {
@@ -167,7 +171,7 @@ export function TransparencyLogPage() {
       </div>
 
       {/* STH card */}
-      <div className="grid gap-4 sm:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-5">
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="text-xs font-medium text-slate-500">Tree Size (STH)</div>
           <div className="mt-1 text-2xl font-bold text-slate-900">{sth?.tree_size ?? 0}</div>
@@ -184,6 +188,23 @@ export function TransparencyLogPage() {
             <StatusChip
               tone={sth?.signature_valid ? 'green' : 'red'}
               label={sth?.signature_valid ? `Valid (${sth.signature_algorithm ?? 'sig'})` : 'Invalid'}
+            />
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="text-xs font-medium text-slate-500" title="Local prototype witness_sig key (not an external third-party witness service)">
+            Local Witness Co-Sig
+          </div>
+          <div className="mt-2">
+            <StatusChip
+              tone={sth?.witness_signature_valid === true ? 'green' : sth?.witness_signature_valid === false ? 'red' : 'grey'}
+              label={
+                sth?.witness_signature_valid === true
+                  ? `Valid (${sth.witness_algorithm ?? 'witness'})`
+                  : sth?.witness_signature_valid === false
+                  ? 'Invalid'
+                  : 'Unwitnessed'
+              }
             />
           </div>
         </div>

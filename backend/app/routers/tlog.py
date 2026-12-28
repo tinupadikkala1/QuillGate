@@ -6,13 +6,14 @@ from fastapi import APIRouter, Depends, Query
 from pqdx_core.algorithms import AlgorithmRegistry
 from pqdx_core.canonical import b64u_decode, canonical_json, hex_decode
 from pqdx_core.merkle import audit_path, consistency_proof, root_from_leaf_hashes
-from pqdx_core.signing import ctx_sth, verify_single
+from pqdx_core.signing import ctx_sth, sign_single, verify_single
 from pqdx_core.tlog import build_sth_body, check_consistency_proof, check_inclusion_proof
 
 from ..core.errors import ApiError
 from ..db.base import Database
-from ..deps import get_current_user, get_db, get_registry, require
+from ..deps import get_current_user, get_db, get_registry, get_vault, require
 from ..services.key_service import PLATFORM_INST_ID
+from ..services.key_vault import KeyVault
 
 router = APIRouter(prefix="/api/v1/tlog", tags=["tlog"])
 
@@ -43,6 +44,27 @@ def _verify_sth_row(row: dict[str, Any], reg: AlgorithmRegistry, tlog_key: dict[
     )
 
 
+async def _verify_witness_row(db: Database, row: dict[str, Any], reg: AlgorithmRegistry) -> tuple[bool | None, str | None, str | None]:
+    w_sig = row.get("witness_signature_b64u")
+    w_kid = row.get("witness_key_id")
+    if not w_sig or not w_kid:
+        return None, w_kid, None
+    wk = await db.fetch_one("SELECT algorithm, public_key_b64u FROM keys WHERE id = ?", (w_kid,))
+    if wk is None:
+        return False, w_kid, None
+    body = build_sth_body(int(row["tree_size"]), row["root_hash_hex"], row["timestamp"])
+    ok = verify_single(
+        reg,
+        wk["algorithm"],
+        b64u_decode(wk["public_key_b64u"]),
+        w_sig,
+        b"sth-witness/v2",
+        ctx_sth(),
+        canonical_json(body),
+    )
+    return ok, w_kid, wk["algorithm"]
+
+
 @router.get("/sth")
 async def get_latest_sth(
     db: Database = Depends(get_db),
@@ -50,9 +72,17 @@ async def get_latest_sth(
 ) -> dict[str, Any]:
     row = await db.fetch_one("SELECT * FROM tlog_sth ORDER BY tree_size DESC LIMIT 1")
     if row is None:
-        return {"tree_size": 0, "root_hash_hex": None, "timestamp": None, "signature_valid": True}
+        return {
+            "tree_size": 0,
+            "root_hash_hex": None,
+            "timestamp": None,
+            "signature_valid": True,
+            "witness_signature_valid": None,
+            "witness_mode": "local_prototype_key",
+        }
     tlog_key = await _get_tlog_key(db)
     sig_ok = _verify_sth_row(row, reg, tlog_key)
+    w_ok, w_kid, w_alg = await _verify_witness_row(db, row, reg)
     return {
         "tree_size": int(row["tree_size"]),
         "root_hash_hex": row["root_hash_hex"],
@@ -61,6 +91,10 @@ async def get_latest_sth(
         "signing_key_id": row["signing_key_id"],
         "signature_algorithm": tlog_key["algorithm"],
         "signature_valid": sig_ok,
+        "witness_key_id": w_kid,
+        "witness_algorithm": w_alg,
+        "witness_signature_valid": w_ok,
+        "witness_mode": "local_prototype_key",
     }
 
 
@@ -186,8 +220,15 @@ async def verify_tlog(
     root_ok = computed_root == sth["root_hash_hex"]
     tlog_key = await _get_tlog_key(db)
     sig_ok = _verify_sth_row(sth, reg, tlog_key)
-    ok = root_ok and sig_ok
-    reason = None if ok else ("root_mismatch" if not root_ok else "sth_signature_invalid")
+    w_ok, w_kid, w_alg = await _verify_witness_row(db, sth, reg)
+    ok = root_ok and sig_ok and (w_ok is not False)
+    reason = None
+    if not root_ok:
+        reason = "root_mismatch"
+    elif not sig_ok:
+        reason = "sth_signature_invalid"
+    elif w_ok is False:
+        reason = "witness_signature_invalid"
     return {
         "ok": ok,
         "entries_checked": tree_size,
@@ -195,7 +236,44 @@ async def verify_tlog(
         "root_hash_hex": sth["root_hash_hex"],
         "computed_root_hex": computed_root,
         "signature_valid": sig_ok,
+        "witness_key_id": w_kid,
+        "witness_algorithm": w_alg,
+        "witness_signature_valid": w_ok,
+        "witness_mode": "local_prototype_key",
         "reason": reason,
+    }
+
+
+@router.post("/sth/witness")
+async def witness_latest_sth(
+    _user: dict[str, Any] = Depends(require("key.admin")),
+    db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
+    vault: KeyVault = Depends(get_vault),
+) -> dict[str, Any]:
+    sth = await db.fetch_one("SELECT * FROM tlog_sth ORDER BY tree_size DESC LIMIT 1")
+    if sth is None:
+        raise ApiError("NOT_FOUND", "No STH available to witness.")
+    wit_key = await db.fetch_one(
+        "SELECT id, algorithm FROM keys WHERE institution_id = ? AND purpose = 'witness_sig' "
+        "AND status = 'active' ORDER BY created_at DESC LIMIT 1",
+        (PLATFORM_INST_ID,),
+    )
+    if wit_key is None:
+        raise ApiError("FEATURE_UNAVAILABLE", "Platform witness_sig key is not configured.")
+    wit_sk = vault.get_secret("platform", wit_key["id"])
+    body = build_sth_body(int(sth["tree_size"]), sth["root_hash_hex"], sth["timestamp"])
+    w_sig = sign_single(reg, wit_key["algorithm"], wit_sk, b"sth-witness/v2", ctx_sth(), canonical_json(body))
+    await db.execute(
+        "UPDATE tlog_sth SET witness_signature_b64u = ?, witness_key_id = ? WHERE tree_size = ?",
+        (w_sig, wit_key["id"], int(sth["tree_size"])),
+    )
+    return {
+        "tree_size": int(sth["tree_size"]),
+        "witness_key_id": wit_key["id"],
+        "witness_algorithm": wit_key["algorithm"],
+        "witness_signature_valid": True,
+        "witness_mode": "local_prototype_key",
     }
 
 

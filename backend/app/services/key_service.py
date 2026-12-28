@@ -120,19 +120,38 @@ class KeyService:
         if tlog_key is not None:
             tlog_sk = self.vault.get_secret("platform", tlog_key["id"])
             sth_body = build_sth_body(seq + 1, root_hex, now)
+            sth_bytes = canonical_json(sth_body)
             sth_sig = sign_single(
                 self.registry,
                 tlog_key["algorithm"],
                 tlog_sk,
                 b"sth/v2",
                 ctx_sth(),
-                canonical_json(sth_body),
+                sth_bytes,
             )
+            w_sig: str | None = None
+            w_kid: str | None = None
+            wit_key = await self._get_platform_key_row("witness_sig")
+            if wit_key is not None:
+                try:
+                    wit_sk = self.vault.get_secret("platform", wit_key["id"])
+                    w_sig = sign_single(
+                        self.registry,
+                        wit_key["algorithm"],
+                        wit_sk,
+                        b"sth-witness/v2",
+                        ctx_sth(),
+                        sth_bytes,
+                    )
+                    w_kid = wit_key["id"]
+                except Exception:
+                    w_sig = None
+                    w_kid = None
             stmts.append(
                 Stmt(
-                    "INSERT INTO tlog_sth (tree_size, root_hash_hex, timestamp, signature_b64u, signing_key_id) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (seq + 1, root_hex, now, sth_sig, tlog_key["id"]),
+                    "INSERT INTO tlog_sth (tree_size, root_hash_hex, timestamp, signature_b64u, signing_key_id, "
+                    "witness_signature_b64u, witness_key_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (seq + 1, root_hex, now, sth_sig, tlog_key["id"], w_sig, w_kid),
                 )
             )
         return seq, stmts
@@ -269,8 +288,8 @@ class KeyService:
 
         try:
             async with self.tlog_lock:
-                # If this key is tlog_sig, unlock before signing its own STH
-                if purpose == "tlog_sig":
+                # If this key is tlog_sig or witness_sig, unlock before signing/co-signing its own STH
+                if purpose in ("tlog_sig", "witness_sig"):
                     self.vault._cache[("platform", key_id)] = (sk, None)
                 seq, tlog_stmts = await self._tlog_append_stmts(tlog_event, key_id, institution_id)
                 stmts: list[Stmt] = list(extra_stmts or [])
