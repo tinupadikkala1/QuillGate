@@ -12,3 +12,7 @@
 - Verify the active branch (`git branch --show-current`) before committing and pushing.
 - Leave the isolated orphan `witness-log` branch untouched unless explicitly performing external witness workflow maintenance.
 
+## Read-Only Reference Documents
+
+- `docs/final_improvements.md` is reserved for the owner's final preparation phase (thesis, benchmarks, viva). Agents may **read** it for context, but must **not modify or write into it** unless the user explicitly asks to edit it.
+
