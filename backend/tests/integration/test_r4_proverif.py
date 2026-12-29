@@ -69,10 +69,15 @@ async def test_r4_formal_endpoints_and_fail_closed(tmp_path: Path) -> None:
             bad = await client.get("/api/v1/assurance/formal/source/..%2F..%2Fetc%2Fpasswd", headers=h)
             assert bad.status_code == 404
 
-            # Run endpoint either runs live if proverif installed, or fails closed with 503 PROVERIF_NOT_INSTALLED
-            rn = await client.post("/api/v1/assurance/formal/run", headers=h, json={"model_id": "01_envelope_kek"})
+            # Run endpoint either runs all 8 models live if proverif installed, or fails closed with 503
             if proverif_binary() is None:
+                rn = await client.post("/api/v1/assurance/formal/run", headers=h, json={"model_id": "01_envelope_kek"})
                 assert rn.status_code == 503
                 assert rn.json()["error"]["code"] == "PROVERIF_NOT_INSTALLED"
             else:
-                assert rn.status_code == 200 and rn.json()["matched_expected"] is True
+                for model in models:
+                    rn = await client.post("/api/v1/assurance/formal/run", headers=h, json={"model_id": model["id"]})
+                    assert rn.status_code == 200, f"{model['id']}: {rn.text}"
+                    body = rn.json()
+                    assert body["matched_expected"] is True, f"{model['id']}: {body}"
+                    assert len(body["results"]) >= 1

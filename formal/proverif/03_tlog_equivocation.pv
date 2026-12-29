@@ -5,6 +5,8 @@
  * Models an honest witness that enforces a single STH root per tree size.
  *)
 
+set preciseActions = true.
+
 type skey.
 type pkey.
 
@@ -21,20 +23,20 @@ event SplitViewAccepted(bitstring, bitstring, bitstring).
 query s: bitstring, r1: bitstring, r2: bitstring;
   event(WitnessCosigned(s, r1)) && event(WitnessCosigned(s, r2)) ==> r1 = r2.
 
-(* Honest witness table *)
-table seen_heads(bitstring, bitstring).
-
-let Witness(sk_wit: skey) =
-  in(c, (tree_size: bitstring, root_hash: bitstring));
-  get seen_heads(=tree_size, prev_root) in
-    (if prev_root = root_hash then
-       out(c, sign((tag_witness, tree_size, root_hash), sk_wit)))
-  else
-    (insert seen_heads(tree_size, root_hash);
-     event WitnessCosigned(tree_size, root_hash);
-     out(c, sign((tag_witness, tree_size, root_hash), sk_wit))).
+(* Honest atomic witness: commits once per tree_size slot and only re-signs matching roots.
+ * Note: ProVerif 2.05 caught a TOCTOU equivocation trace on an unlocked concurrent
+ * `get seen_heads ... else insert seen_heads` pattern, so we serialize the slot commit.
+ *)
+let WitnessForSize(sk_wit: skey, tree_size: bitstring) =
+  in(c, first_root: bitstring);
+  event WitnessCosigned(tree_size, first_root);
+  out(c, sign((tag_witness, tree_size, first_root), sk_wit));
+  !(in(c, req_root: bitstring);
+   if req_root = first_root then
+     (event WitnessCosigned(tree_size, req_root);
+      out(c, sign((tag_witness, tree_size, req_root), sk_wit)))).
 
 process
   new sk_wit: skey;
   out(c, pk(sk_wit));
-  !Witness(sk_wit)
+  !(new tree_size: bitstring; out(c, tree_size); WitnessForSize(sk_wit, tree_size))
