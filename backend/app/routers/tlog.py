@@ -365,3 +365,137 @@ async def restore_simulation(
     now = row["restored_at"] or utc_now_iso()
     await db.execute("UPDATE attack_simulations SET restored_at = ? WHERE id = ?", (now, sim_id))
     return {"id": sim_id, "restored_at": now}
+
+
+from pydantic import BaseModel, ConfigDict
+
+
+class AddCheckpointIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    note: str
+
+
+@router.get("/witness/checkpoint")
+async def get_c2sp_checkpoint(
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    from pqdx_core.c2sp_witness import format_checkpoint_note
+
+    sth = await db.fetch_one("SELECT tree_size, root_hash_hex, timestamp FROM tlog_sth ORDER BY tree_size DESC LIMIT 1")
+    if sth is None:
+        raise ApiError("NOT_FOUND", "No signed tree head found.")
+    note = format_checkpoint_note("quillgate.local/pqdx/tlog/v2", int(sth["tree_size"]), str(sth["root_hash_hex"]))
+    return {
+        "origin": "quillgate.local/pqdx/tlog/v2",
+        "tree_size": int(sth["tree_size"]),
+        "root_hex": str(sth["root_hash_hex"]),
+        "created_at": sth["timestamp"],
+        "checkpoint_note": note,
+    }
+
+
+@router.post("/witness/add-checkpoint", status_code=201)
+async def add_c2sp_checkpoint(
+    body: AddCheckpointIn,
+    user: dict[str, Any] = Depends(get_current_user),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    import json
+    from pqdx_core.c2sp_witness import parse_checkpoint_note, verify_witness_transition
+    from ..core.clock import utc_now_iso
+    from ..core.ids import new_id
+
+    try:
+        parsed = parse_checkpoint_note(body.note)
+    except ValueError as exc:
+        raise ApiError("VALIDATION_ERROR", str(exc))
+
+    prev = await db.fetch_one(
+        "SELECT digest_hex, meta_json FROM external_anchors "
+        "WHERE target_type = 'sth' AND provider = 'c2sp_http' ORDER BY created_at DESC LIMIT 1"
+    )
+    prev_size = int(json.loads(prev["meta_json"])["tree_size"]) if prev else None
+    prev_root = str(prev["digest_hex"]) if prev else None
+    ok, reason = verify_witness_transition(prev_size, prev_root, parsed.tree_size, parsed.root_hex)
+    if not ok:
+        raise ApiError("TLOG_FORK_DETECTED", f"Witness rejected checkpoint: {reason}", {"reason": reason})
+
+    aid = new_id()
+    now = utc_now_iso()
+    meta_json = json.dumps({"origin": parsed.origin, "tree_size": parsed.tree_size, "reason": reason})
+    await db.execute(
+        "INSERT INTO external_anchors (id, target_type, target_id, digest_hex, provider, receipt_b64u, status, meta_json, created_at) "
+        "VALUES (?, 'sth', ?, ?, 'c2sp_http', '', 'confirmed', ?, ?)",
+        (aid, f"tree-{parsed.tree_size}", parsed.root_hex, meta_json, now),
+    )
+    return {"id": aid, "status": "confirmed", "reason": reason, "tree_size": parsed.tree_size, "root_hex": parsed.root_hex}
+
+
+@router.post("/sth/anchor-ots", status_code=201)
+async def anchor_sth_opentimestamps(
+    user: dict[str, Any] = Depends(get_current_user),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    import json
+    from ..core.clock import utc_now_iso
+    from ..core.ids import new_id
+    from ..services.ots_service import submit_digest_to_ots
+
+    sth = await db.fetch_one("SELECT tree_size, root_hash_hex FROM tlog_sth ORDER BY tree_size DESC LIMIT 1")
+    if sth is None:
+        raise ApiError("NOT_FOUND", "No signed tree head found.")
+    receipt = await submit_digest_to_ots(str(sth["root_hash_hex"]))
+    aid = new_id()
+    now = utc_now_iso()
+    meta_json = json.dumps({"tree_size": int(sth["tree_size"]), "calendar_url": receipt["calendar_url"]})
+    await db.execute(
+        "INSERT INTO external_anchors (id, target_type, target_id, digest_hex, provider, receipt_b64u, status, meta_json, created_at) "
+        "VALUES (?, 'sth', ?, ?, 'ots', ?, ?, ?, ?)",
+        (aid, f"tree-{int(sth['tree_size'])}", str(sth["root_hash_hex"]), receipt["receipt_b64u"], receipt["status"], meta_json, now),
+    )
+    return {
+        "id": aid,
+        "provider": "ots",
+        "status": receipt["status"],
+        "tree_size": int(sth["tree_size"]),
+        "digest_hex": str(sth["root_hash_hex"]),
+        "created_at": now,
+    }
+
+
+@router.get("/anchors")
+async def list_external_anchors(
+    user: dict[str, Any] = Depends(get_current_user),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    import json
+
+    rows = await db.fetch_all(
+        "SELECT id, target_type, target_id, digest_hex, provider, status, meta_json, created_at "
+        "FROM external_anchors ORDER BY created_at DESC LIMIT 50"
+    )
+    items = [
+        {**{k: v for k, v in r.items() if k != "meta_json"}, "meta": json.loads(r["meta_json"])}
+        for r in rows
+    ]
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/anchors/{anchor_id}/ots")
+async def download_ots_receipt(
+    anchor_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+    db: Database = Depends(get_db),
+) -> Any:
+    from fastapi.responses import Response
+    from pqdx_core.canonical import b64u_decode
+
+    row = await db.fetch_one("SELECT provider, receipt_b64u, digest_hex FROM external_anchors WHERE id = ?", (anchor_id,))
+    if row is None or row["provider"] != "ots" or not row["receipt_b64u"]:
+        raise ApiError("NOT_FOUND", "OpenTimestamps receipt not found.")
+    return Response(
+        content=b64u_decode(row["receipt_b64u"]),
+        media_type="application/vnd.opentimestamps.v1",
+        headers={"Content-Disposition": f'attachment; filename="sth-{row["digest_hex"][:12]}.ots"'},
+    )
+

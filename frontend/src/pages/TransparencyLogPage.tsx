@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, GitBranch, RefreshCw, ShieldAlert, ShieldChe
 import { apiFetch } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { StatusChip } from '../components/ui/Chip';
+import { ExternalWitnessPanel } from '../components/ExternalWitnessPanel';
 
 interface SthData {
   tree_size: number;
@@ -381,6 +382,8 @@ export function TransparencyLogPage() {
           </div>
         )}
       </div>
+
+      <ExternalWitnessPanel />
 
       {/* Entries table */}
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
