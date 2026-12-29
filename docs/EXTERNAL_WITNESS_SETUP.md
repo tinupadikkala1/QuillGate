@@ -3,10 +3,11 @@
 QuillGate supports **zero-cost** external anti-equivocation witnessing and timestamp anchoring beyond the local `witness_sig` key:
 
 ## 1. Independent GitHub Actions Witness (\$0)
-1. Create a **separate public GitHub repository** (e.g. `quillgate-witness-log`).
-2. Copy [`.github/workflows/witness.yml`](../.github/workflows/witness.yml) into that repository.
-3. Add secret `QUILLGATE_CHECKPOINT_URL` pointing to your public `GET /api/v1/tlog/witness/checkpoint` endpoint.
-4. Trigger the workflow manually (`workflow_dispatch`) or let it run every 6 hours. Any rollback or same-size conflicting Merkle root aborts the job before committing.
+An isolated orphan branch **`witness-log`** (`1ff14ae`) is already pushed to this repository with `.github/workflows/witness.yml`, `scripts/verify_checkpoint.py`, and `witness_log/`.
+
+1. Add repository secret `QUILLGATE_CHECKPOINT_URL` pointing to your public `GET /api/v1/tlog/witness/checkpoint` endpoint.
+2. Trigger the workflow manually (**Actions → QuillGate External TLog Witness (R7) → Run workflow** on branch `witness-log`). Any rollback or same-size conflicting Merkle root aborts the job before committing.
+3. For automatic 6-hour `schedule` cron runs (which GitHub executes only on a repository's default branch), push `witness-log` as the default branch of a separate public repository (e.g. `quillgate-witness-log`).
 
 ## 2. OpenTimestamps Bitcoin Anchoring (\$0)
 - From QuillGate's **Transparency Log** UI (`/advanced/transparency`), click **Anchor STH (OpenTimestamps)**.
