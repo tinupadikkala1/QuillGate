@@ -472,9 +472,41 @@ export function AdvancedStudioPage() {
           </div>
           {inspectErr && <div className="text-xs text-rose-700">{inspectErr}</div>}
           {inspectRes && (
-            <pre className="max-h-96 overflow-auto rounded-lg bg-slate-950 p-4 font-mono text-[11px] text-emerald-300">
-              {JSON.stringify(inspectRes, null, 2)}
-            </pre>
+            <div className="space-y-3">
+              {Array.isArray(inspectRes.key_wraps) && inspectRes.key_wraps.length > 0 && (
+                <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Key Wraps &amp; KEM Combiners (R1)
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {(inspectRes.key_wraps as Array<Record<string, unknown>>).map((w, idx) => (
+                      <div
+                        key={String(w.id ?? idx)}
+                        className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
+                      >
+                        <span className="font-mono font-bold text-slate-800">gen {String(w.generation ?? 1)}</span>
+                        <span className="text-slate-500">
+                          {Array.isArray(w.algorithms) ? w.algorithms.join(' + ') : ''}
+                        </span>
+                        <StatusChip
+                          tone={String(w.combiner) === 'PQDX2-QSF' ? 'amber' : 'blue'}
+                          label={String(w.combiner ?? 'PQDX2-KitchenSink')}
+                        />
+                        {Boolean(w.is_sender_copy) && (
+                          <StatusChip tone="grey" label="sender copy" />
+                        )}
+                        {Boolean(w.is_current) && (
+                          <StatusChip tone="green" label="current" />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <pre className="max-h-96 overflow-auto rounded-lg bg-slate-950 p-4 font-mono text-[11px] text-emerald-300">
+                {JSON.stringify(inspectRes, null, 2)}
+              </pre>
+            </div>
           )}
 
           <div className="space-y-3 border-t border-slate-100 pt-4">

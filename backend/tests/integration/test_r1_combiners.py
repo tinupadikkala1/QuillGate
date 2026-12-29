@@ -131,3 +131,6 @@ async def test_r1_combiner_lab_and_classical_fallback(tmp_path: Path) -> None:
                     assert vr.status_code == 200 and vr.json()["overall"] == "verified", vr.text
                     dl = await client.get(f"/api/v1/documents/{d}/plaintext", headers=hb)
                     assert dl.status_code == 200 and dl.content == payload
+                    insp = (await client.get(f"/api/v1/documents/{d}/inspector", headers=hb)).json()
+                    assert insp["combiner"] == combiner
+                    assert all(w["combiner"] == combiner for w in insp["key_wraps"])

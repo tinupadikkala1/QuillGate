@@ -670,7 +670,7 @@ async def inspect_document_envelope(
 ) -> dict[str, Any]:
     doc = await _assert_doc_access(db, doc_id, user)
     wraps = await db.fetch_all(
-        "SELECT id, recipient_institution_id, is_sender_copy, generation, profile_id, kem_algorithms_json, "
+        "SELECT id, recipient_institution_id, is_sender_copy, generation, profile_id, combiner, kem_algorithms_json, "
         "wrap_nonce_b64u, is_current, migration_id, created_at FROM key_wraps WHERE document_id = ? ORDER BY generation ASC, created_at ASC",
         (doc_id,),
     )
@@ -702,6 +702,7 @@ async def inspect_document_envelope(
         "status": doc["status"],
         "profile_id": doc["profile_id"],
         "policy_version": doc["policy_version"],
+        "combiner": doc.get("combiner") or "PQDX2-KitchenSink",
         "chunk_size": chunk_size,
         "chunk_count": chunk_count,
         "nonce_prefix_b64u": doc["nonce_prefix_b64u"],
@@ -716,6 +717,7 @@ async def inspect_document_envelope(
                 "is_sender_copy": bool(w["is_sender_copy"]),
                 "generation": int(w["generation"]),
                 "profile_id": int(w["profile_id"]),
+                "combiner": w.get("combiner") or "PQDX2-KitchenSink",
                 "algorithms": json.loads(w["kem_algorithms_json"]),
                 "wrap_nonce_b64u": w["wrap_nonce_b64u"],
                 "is_current": bool(w["is_current"]),
