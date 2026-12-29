@@ -4,6 +4,7 @@ import { KeyRound, ShieldCheck, Lock, Unlock, Plus, RefreshCw } from 'lucide-rea
 import { Link } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { StatusChip } from '../components/ui/Chip';
+import { KeyRecoveryPanel } from '../components/KeyRecoveryPanel';
 
 interface KeyItem {
   id: string;
@@ -376,6 +377,7 @@ export function KeysPage() {
           </div>
         </div>
       )}
+      <KeyRecoveryPanel />
     </div>
   );
 }
