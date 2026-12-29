@@ -1,0 +1,40 @@
+(* formal/proverif/04_migration_downgrade.pv
+ * QuillGate / PQDX v2 - A4 Migration Witness Chain & Downgrade Resistance (R4)
+ *
+ * Proves a verifier only accepts a generation-2 migrated wrap if validly witnessed
+ * by the migrating institution's target-profile signing key.
+ *)
+
+type skey.
+type pkey.
+
+fun pk(skey): pkey.
+fun sign(bitstring, skey): bitstring.
+reduc forall m: bitstring, k: skey; checksign(sign(m, k), pk(k)) = m.
+
+free c: channel.
+free tag_witness: bitstring.
+free doc_id: bitstring.
+free gen2: bitstring.
+free target_prof: bitstring.
+
+event MigrationWitnessed(bitstring, bitstring, bitstring).
+event VerifierAcceptedMigration(bitstring, bitstring, bitstring).
+
+query d: bitstring, g: bitstring, p: bitstring;
+  event(VerifierAcceptedMigration(d, g, p)) ==> event(MigrationWitnessed(d, g, p)).
+
+let Migrator(sk_mig: skey) =
+  event MigrationWitnessed(doc_id, gen2, target_prof);
+  out(c, sign((tag_witness, doc_id, gen2, target_prof), sk_mig)).
+
+let Verifier(pk_mig: pkey) =
+  in(c, wsig: bitstring);
+  let (t: bitstring, d: bitstring, g: bitstring, p: bitstring) = checksign(wsig, pk_mig) in
+  if t = tag_witness && d = doc_id && g = gen2 && p = target_prof then
+    event VerifierAcceptedMigration(d, g, p).
+
+process
+  new sk_mig: skey;
+  out(c, pk(sk_mig));
+  ( !Migrator(sk_mig) | !Verifier(pk(sk_mig)) )

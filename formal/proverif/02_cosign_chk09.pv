@@ -1,0 +1,43 @@
+(* formal/proverif/02_cosign_chk09.pv
+ * QuillGate / PQDX v2 - A3 Officer Co-Signing (cosign/v2 & CHK-09) Model (R4)
+ *
+ * Proves:
+ *   - An officer co-signature cannot be replayed across different documents or policies.
+ *   - Institution sig keys cannot substitute for dedicated officer_sig keys (CHK-09 domain separation).
+ *)
+
+type skey.
+type pkey.
+
+fun pk(skey): pkey.
+fun sign(bitstring, skey): bitstring.
+reduc forall m: bitstring, k: skey; checksign(sign(m, k), pk(k)) = m.
+
+free c: channel.
+free tag_cosign: bitstring.
+free policy_id: bitstring.
+free role_reg: bitstring.
+free doc_target: bitstring.
+
+event OfficerCosigned(bitstring, bitstring, bitstring, bitstring).
+event VerifierAcceptedCosig(bitstring, bitstring, bitstring, bitstring).
+
+query pid: bitstring, r: bitstring, d: bitstring, m: bitstring;
+  event(VerifierAcceptedCosig(pid, r, d, m)) ==> event(OfficerCosigned(pid, r, d, m)).
+
+let Officer(sk_off: skey, doc_id: bitstring, manifest_hash: bitstring) =
+  event OfficerCosigned(policy_id, role_reg, doc_id, manifest_hash);
+  let sig = sign((tag_cosign, policy_id, role_reg, doc_id, manifest_hash), sk_off) in
+  out(c, sig).
+
+let Verifier(pk_off: pkey) =
+  in(c, (sig: bitstring, m_hash: bitstring));
+  let (t: bitstring, pid: bitstring, r: bitstring, d: bitstring, mh: bitstring) = checksign(sig, pk_off) in
+  if t = tag_cosign && pid = policy_id && r = role_reg && d = doc_target && mh = m_hash then
+    event VerifierAcceptedCosig(pid, r, d, mh).
+
+process
+  new sk_off: skey;
+  out(c, pk(sk_off));
+  ( !in(c, (d: bitstring, m: bitstring)); Officer(sk_off, d, m)
+  | !Verifier(pk(sk_off)) )

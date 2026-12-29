@@ -1,0 +1,39 @@
+(* formal/proverif/01_envelope_kek__mutant.pv
+ * Deliberate MUTANT of 01_envelope_kek.pv (R1 / R4 Negative Control)
+ *
+ * Defect injected: LAB-NaiveXOR / dropped PQ secret — KEK omits ss_pq completely!
+ * Expected ProVerif result: RESULT not attacker(secret_dek[]) is false.
+ *)
+
+type skey.
+type pkey.
+type ss.
+type ct.
+type key.
+
+fun pk(skey): pkey.
+fun encaps_ct(pkey, ss): ct.
+fun kdf_weak_no_pq(ss): key.
+fun senc(bitstring, key): bitstring.
+reduc forall m: bitstring, k: key; sdec(senc(m, k), k) = m.
+
+free c: channel.
+free secret_dek: bitstring [private].
+
+query attacker(secret_dek).
+
+let SenderMutant(pk_trad: pkey, pk_pq: pkey) =
+  new ss_trad: ss;
+  new ss_pq: ss;
+  (* Classical component broken *)
+  out(c, ss_trad);
+  let ct_trad = encaps_ct(pk_trad, ss_trad) in
+  let ct_pq = encaps_ct(pk_pq, ss_pq) in
+  let kek = kdf_weak_no_pq(ss_trad) in
+  out(c, (ct_trad, ct_pq, senc(secret_dek, kek))).
+
+process
+  new sk_trad: skey;
+  new sk_pq: skey;
+  out(c, (pk(sk_trad), pk(sk_pq)));
+  !SenderMutant(pk(sk_trad), pk(sk_pq))

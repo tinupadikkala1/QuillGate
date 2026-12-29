@@ -1,0 +1,32 @@
+(* formal/proverif/03_tlog_equivocation__mutant.pv
+ * Deliberate MUTANT of 03_tlog_equivocation.pv (R4 Negative Control)
+ *
+ * Defect injected: witness signs any (tree_size, root_hash) WITHOUT checking seen_heads!
+ * Expected ProVerif result: non-equivocation query is FALSE (split-view attack!).
+ *)
+
+type skey.
+type pkey.
+
+fun pk(skey): pkey.
+fun sign(bitstring, skey): bitstring.
+reduc forall m: bitstring, k: skey; checksign(sign(m, k), pk(k)) = m.
+
+free c: channel.
+free tag_witness: bitstring.
+
+event WitnessCosigned(bitstring, bitstring).
+
+query s: bitstring, r1: bitstring, r2: bitstring;
+  event(WitnessCosigned(s, r1)) && event(WitnessCosigned(s, r2)) ==> r1 = r2.
+
+let WitnessMutant(sk_wit: skey) =
+  in(c, (tree_size: bitstring, root_hash: bitstring));
+  (* BUG: no consistency / seen_heads check! *)
+  event WitnessCosigned(tree_size, root_hash);
+  out(c, sign((tag_witness, tree_size, root_hash), sk_wit)).
+
+process
+  new sk_wit: skey;
+  out(c, pk(sk_wit));
+  !WitnessMutant(sk_wit)

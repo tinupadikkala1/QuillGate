@@ -1,0 +1,30 @@
+(* formal/proverif/04_migration_downgrade__mutant.pv
+ * Deliberate MUTANT of 04_migration_downgrade.pv (R4 Negative Control)
+ *
+ * Defect injected: verifier accepts migrated wrap WITHOUT checking witness signature!
+ * Expected ProVerif result: VerifierAcceptedMigration reachable without MigrationWitnessed.
+ *)
+
+type skey.
+type pkey.
+
+fun pk(skey): pkey.
+
+free c: channel.
+free doc_id: bitstring.
+free gen2: bitstring.
+free target_prof: bitstring.
+
+event MigrationWitnessed(bitstring, bitstring, bitstring).
+event VerifierAcceptedMigration(bitstring, bitstring, bitstring).
+
+query d: bitstring, g: bitstring, p: bitstring;
+  event(VerifierAcceptedMigration(d, g, p)) ==> event(MigrationWitnessed(d, g, p)).
+
+let VerifierMutant =
+  in(c, (d: bitstring, g: bitstring, p: bitstring));
+  (* BUG: no witness signature check! *)
+  event VerifierAcceptedMigration(d, g, p).
+
+process
+  !VerifierMutant

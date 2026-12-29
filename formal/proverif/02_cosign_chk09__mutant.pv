@@ -1,0 +1,42 @@
+(* formal/proverif/02_cosign_chk09__mutant.pv
+ * Deliberate MUTANT of 02_cosign_chk09.pv (R4 Negative Control)
+ *
+ * Defect injected: doc_id omitted from signed cosign/v2 context!
+ * Expected ProVerif result: attacker replays signature from doc_other onto doc_target.
+ *)
+
+type skey.
+type pkey.
+
+fun pk(skey): pkey.
+fun sign(bitstring, skey): bitstring.
+reduc forall m: bitstring, k: skey; checksign(sign(m, k), pk(k)) = m.
+
+free c: channel.
+free policy_id: bitstring.
+free role_reg: bitstring.
+free doc_target: bitstring.
+
+event OfficerCosigned(bitstring, bitstring, bitstring).
+event VerifierAcceptedCosig(bitstring, bitstring, bitstring).
+
+query pid: bitstring, r: bitstring, d: bitstring;
+  event(VerifierAcceptedCosig(pid, r, d)) ==> event(OfficerCosigned(pid, r, d)).
+
+let OfficerMutant(sk_off: skey, doc_id: bitstring) =
+  event OfficerCosigned(policy_id, role_reg, doc_id);
+  (* BUG: doc_id missing from signature payload! *)
+  let sig = sign((policy_id, role_reg), sk_off) in
+  out(c, sig).
+
+let VerifierMutant(pk_off: pkey) =
+  in(c, sig: bitstring);
+  let (pid: bitstring, r: bitstring) = checksign(sig, pk_off) in
+  if pid = policy_id && r = role_reg then
+    event VerifierAcceptedCosig(pid, r, doc_target).
+
+process
+  new sk_off: skey;
+  out(c, pk(sk_off));
+  ( !in(c, d: bitstring); OfficerMutant(sk_off, d)
+  | !VerifierMutant(pk(sk_off)) )

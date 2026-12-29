@@ -1,0 +1,40 @@
+(* formal/proverif/03_tlog_equivocation.pv
+ * QuillGate / PQDX v2 - A7 Key Transparency Log Anti-Equivocation Model (R4 / R7)
+ * Inspired by Cheval, Moreira & Ryan, IEEE EuroS&P 2023.
+ *
+ * Models an honest witness that enforces a single STH root per tree size.
+ *)
+
+type skey.
+type pkey.
+
+fun pk(skey): pkey.
+fun sign(bitstring, skey): bitstring.
+reduc forall m: bitstring, k: skey; checksign(sign(m, k), pk(k)) = m.
+
+free c: channel.
+free tag_witness: bitstring.
+
+event WitnessCosigned(bitstring, bitstring). (* (tree_size, root_hash) *)
+event SplitViewAccepted(bitstring, bitstring, bitstring).
+
+query s: bitstring, r1: bitstring, r2: bitstring;
+  event(WitnessCosigned(s, r1)) && event(WitnessCosigned(s, r2)) ==> r1 = r2.
+
+(* Honest witness table *)
+table seen_heads(bitstring, bitstring).
+
+let Witness(sk_wit: skey) =
+  in(c, (tree_size: bitstring, root_hash: bitstring));
+  get seen_heads(=tree_size, prev_root) in
+    (if prev_root = root_hash then
+       out(c, sign((tag_witness, tree_size, root_hash), sk_wit)))
+  else
+    (insert seen_heads(tree_size, root_hash);
+     event WitnessCosigned(tree_size, root_hash);
+     out(c, sign((tag_witness, tree_size, root_hash), sk_wit))).
+
+process
+  new sk_wit: skey;
+  out(c, pk(sk_wit));
+  !Witness(sk_wit)

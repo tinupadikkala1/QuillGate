@@ -4,6 +4,7 @@ import { Play, RefreshCw } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { apiFetch, type DeploymentIndexResponse, type FuzzOperator } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
+import { FormalVerificationPanel } from '../components/FormalVerificationPanel';
 import { ProfileChip, StatusChip } from '../components/ui/Chip';
 
 const PRESETS = ['balanced', 'standard', 'archival', 'bulk', 'cost_first'] as const;
@@ -22,6 +23,7 @@ interface FuzzRunSummary {
 export function AssuranceLab() {
   const { user, authFetch, hasPermission } = useAuth();
   const qc = useQueryClient();
+  const [labTab, setLabTab] = useState<'fuzz' | 'formal'>('fuzz');
   const [preset, setPreset] = useState<string>('balanced');
   const [fuzzErr, setFuzzErr] = useState<string | null>(null);
   const canFuzz = !!user && hasPermission('audit.view_all');
@@ -67,11 +69,12 @@ export function AssuranceLab() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Assurance Lab (A11)</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Assurance Lab (A11 / R4)</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Multi-criteria Deployment Index (integer log-scale scoring) and the 22-operator adversarial fuzzer.
+            Multi-criteria Deployment Index, 22-operator adversarial fuzzer, and ProVerif symbolic protocol models.
           </p>
         </div>
+        {labTab === 'fuzz' && (
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex flex-wrap gap-1.5 rounded-lg border border-slate-200 bg-white p-1">
             {PRESETS.map((p) => (
@@ -97,8 +100,34 @@ export function AssuranceLab() {
             {runFuzzMut.isPending ? 'Fuzzing…' : 'Run 22-Operator Fuzzer'}
           </button>
         </div>
+        )}
       </div>
 
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
+        <button
+          type="button"
+          onClick={() => setLabTab('fuzz')}
+          className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+            labTab === 'fuzz' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+          }`}
+        >
+          Empirical Fuzzing &amp; Index (A11)
+        </button>
+        <button
+          type="button"
+          onClick={() => setLabTab('formal')}
+          className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+            labTab === 'formal' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+          }`}
+        >
+          Formal Verification &mdash; ProVerif (R4)
+        </button>
+      </div>
+
+      {labTab === 'formal' ? (
+        <FormalVerificationPanel />
+      ) : (
+      <>
       {fuzzErr && (
         <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800">
           {fuzzErr}
@@ -197,6 +226,8 @@ export function AssuranceLab() {
           ))}
         </div>
       </section>
+      </>
+      )}
     </div>
   );
 }
