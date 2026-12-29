@@ -206,6 +206,7 @@ class DocumentService:
         shelf_life_years: int | None,
         urgency: str = "normal",
         combiner: str = DEFAULT_COMBINER,
+        padding_mode: str = "none",
     ) -> dict[str, Any]:
         doc = await self.db.fetch_one("SELECT * FROM documents WHERE id = ?", (doc_id,))
         if doc is None or doc["sender_institution_id"] != user["institution_id"]:
@@ -374,16 +375,25 @@ class DocumentService:
             nonce_prefix_b64u=nonce_prefix_b64u,
             approval=approval_obj,
         )
+        if padding_mode == "padme":
+            from pqdx_core.padme import PADME_HEADER_LEN, padme_target_len
+            padded_size = padme_target_len(PADME_HEADER_LEN + int(doc["size_bytes"]))
+            cs = int(self.settings.chunk_size_bytes)
+            manifest["padding"] = "padme"
+            manifest["payload"]["chunk_count"] = max(1, (padded_size + cs - 1) // cs)
+            est_size = padded_size
+        else:
+            est_size = int(doc["size_bytes"])
         m_bytes, m_hash_hex = manifest_bytes_and_hash(manifest)
         cc = int(manifest["payload"]["chunk_count"])
-        payload_bytes_est = int(doc["size_bytes"]) + 20 * cc
+        payload_bytes_est = est_size + 20 * cc
 
         await self.db.batch(
             [
                 Stmt("DELETE FROM approvals WHERE document_id = ?", (doc_id,)),
                 Stmt("DELETE FROM document_signatures WHERE document_id = ? AND kind = 'cosign'", (doc_id,)),
                 Stmt(
-                    "UPDATE documents SET status = ?, profile_id = ?, policy_version = ?, combiner = ?, "
+                    "UPDATE documents SET status = ?, profile_id = ?, policy_version = ?, combiner = ?, padding_mode = ?, "
                     "manifest_json = ?, manifest_hash_hex = ?, chunk_size = ?, chunk_count = ?, "
                     "nonce_prefix_b64u = ?, prepared_at = ? WHERE id = ?",
                     (
@@ -391,6 +401,7 @@ class DocumentService:
                         chosen_pid,
                         policy.version,
                         combiner,
+                        padding_mode,
                         m_bytes.decode("utf-8"),
                         m_hash_hex,
                         self.settings.chunk_size_bytes,
@@ -505,7 +516,11 @@ class DocumentService:
             t1 = time.perf_counter()
             dek = os.urandom(32)
             nonce_prefix = b64u_decode(manifest["payload"]["nonce_prefix_b64u"])
-            chunks = split_plaintext(plaintext, int(manifest["payload"]["chunk_size"]))
+            pt_to_encrypt = plaintext
+            if manifest.get("padding") == "padme":
+                from pqdx_core.padme import padme_frame
+                pt_to_encrypt = padme_frame(plaintext)
+            chunks = split_plaintext(pt_to_encrypt, int(manifest["payload"]["chunk_size"]))
             payload = b"".join(encrypt_chunks(dek, nonce_prefix, doc_id, m_hash, chunks))
             payload_sha = sha256(payload).hex()
             t_enc = (time.perf_counter() - t1) * 1000
@@ -1210,6 +1225,9 @@ class DocumentService:
         plaintext = b"".join(
             decrypt_chunks(dek, nonce_prefix, doc_id, m_hash, pkg.payload, int(manifest["payload"]["chunk_count"]))
         )
+        if manifest.get("padding") == "padme":
+            from pqdx_core.padme import padme_unframe
+            plaintext = padme_unframe(plaintext)
         await self.audit.append(
             "document.downloaded_plaintext",
             actor_user_id=user["id"],

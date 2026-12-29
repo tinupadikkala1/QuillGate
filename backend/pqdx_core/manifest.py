@@ -145,10 +145,13 @@ def validate_manifest(m: Any) -> None:
     """Validate a manifest v2 structure; raises ManifestInvalid on any violation."""
     if not isinstance(m, dict):
         raise ManifestInvalid("manifest must be a JSON object")
-    if set(m.keys()) != REQUIRED_KEYS:
-        extra = set(m.keys()) - REQUIRED_KEYS
-        missing = REQUIRED_KEYS - set(m.keys())
+    allowed_keys = REQUIRED_KEYS | {"padding"}
+    extra = set(m.keys()) - allowed_keys
+    missing = REQUIRED_KEYS - set(m.keys())
+    if extra or missing:
         raise ManifestInvalid(f"manifest keys mismatch: extra={sorted(extra)}, missing={sorted(missing)}")
+    if "padding" in m and m["padding"] not in ("none", "padme"):
+        raise ManifestInvalid("invalid manifest.padding")
     if m["v"] != 2 or not isinstance(m["v"], int) or isinstance(m["v"], bool):
         raise ManifestInvalid("manifest.v must be integer 2")
     if m["kind"] not in ALLOWED_KINDS:

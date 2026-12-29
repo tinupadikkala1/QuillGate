@@ -3,7 +3,7 @@
 This file tracks what has been completed (with commit hashes) and any optional future work against `MASTER_SPEC_v1.1.0.md`.
 
 **Last updated:** 2026-12-28  
-**Current test status:** 180 backend tests passing live on `liboqs 0.16.0` (0 skipped) · Live 7-profile A11 fuzzer **154/154 (`1000/1000`, 0 accepted)** · Static audit **66 files / 0 blocking** · Frontend `tsc --noEmit && vite build` clean
+**Current test status:** 183 backend tests passing live on `liboqs 0.16.0` (0 skipped) · Live 7-profile A11 fuzzer **154/154 (`1000/1000`, 0 accepted)** · Static audit **68 files / 0 blocking** · Frontend `tsc --noEmit && vite build` clean
 
 ---
 
@@ -83,7 +83,7 @@ Full specification, architecture, wiring, CPU/RAM/disk budgets (≤ 1 MB file ca
 
 - [x] **`R1` — Hybrid KEM Combiner Lab & Attack Simulator** (`9cd9510`) — Added `pqdx_core/combiners.py`, additive migration `0002_r1_combiners.sql`, `app/routers/combiners.py`, wired `prepare`/`send`/`verify`/`decrypt` with fail-closed `INVALID_COMBINER` (409), added `KemCombinerLab.tsx` tab in `ParameterLabPage` + combiner selector in `NewDocumentPage`, and verified live on `liboqs 0.16.0` in `test_r1_combiners.py` (`QSF` omits 1,088 B `ML-KEM-768` ct; `LAB-NaiveXOR` caught by `ATK-01..ATK-05` & blocked from real sends).
 - [x] **`R2` — Stochastic Mosca Risk Engine, Knapsack Migration Optimizer & CycloneDX 1.6 CBOM** (`cbe0588`) — Added zero-float `pqdx_core/stochastic_risk.py` (CRQC CDF presets, EWE/CVaR-95, exact DP knapsack / greedy scheduler, Pareto frontier, CycloneDX 1.6 CBOM builder + offline `validate_cyclonedx_16_cbom` against vendored official `bom-1.6`/`spdx`/`jsf` schemas), `backend/scripts/cbom_scan.py` (CLI + in-memory ≤1 MB code scanner), `app/routers/risk_ext.py`, `StochasticRiskPanel.tsx` tab in `RiskLab`, and verified in `test_r2_stochastic_risk.py` (4/4 passed).
-- [ ] **`R3` — Padmé Length-Hiding Envelopes & Leakage Evaluator (`E4+`)** — `PLANNED` (\$0)
+- [x] **`R3` — Padmé Length-Hiding Envelopes & Leakage Evaluator (`E4+`)** — `DONE` (\$0) — Added `pqdx_core/padme.py` (authenticated `PDM1` inner frame, ≤12% overhead, mutual-information/Bayes leakage evaluator), migration `0003_r3_padme.sql`, optional `manifest.padding` validation (`manifest.py`), `app/routers/privacy_lab.py`, `PadmeLeakageLab.tsx` tab in `ParameterLabPage` + Padmé checkbox in `NewDocumentPage`, and verified live on `liboqs 0.16.0` in `test_r3_padme.py` (3/3 passed).
 - [ ] **`R4` — Machine-Checked Formal Protocol Verification (`ProVerif`) + Mutant Attack Traces** — `PLANNED` (\$0)
 - [ ] **`R5` — Hash-Based Privacy-Preserving Predicate Disclosure (`A6+`)** — `PLANNED` (\$0)
 - [ ] **`R6` — Quantum-Safe Verifiable Secret-Shared Key Recovery (`PQ-VSS-Lite`)** — `PLANNED` (\$0)

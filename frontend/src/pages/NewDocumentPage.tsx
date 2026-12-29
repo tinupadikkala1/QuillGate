@@ -58,6 +58,7 @@ export function NewDocumentPage() {
   const [selectedRecs, setSelectedRecs] = useState<string[]>([]);
   const [profileId, setProfileId] = useState<number>(2);
   const [combiner, setCombiner] = useState<string>('PQDX2-KitchenSink');
+  const [usePadme, setUsePadme] = useState<boolean>(false);
   const [prepared, setPrepared] = useState<PrepareRes | null>(null);
   const [sent, setSent] = useState<SendRes | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -106,6 +107,7 @@ export function NewDocumentPage() {
           recipient_institution_ids: selectedRecs,
           profile_id: profileId,
           combiner,
+          padding_mode: usePadme ? 'padme' : 'none',
         }),
       }),
     onSuccess: (res) => {
@@ -356,6 +358,22 @@ export function NewDocumentPage() {
               <code>LAB-NaiveXOR</code> is blocked from real sends.
             </p>
           </div>
+
+          <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              checked={usePadme}
+              onChange={(e) => setUsePadme(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600"
+            />
+            <div>
+              <div className="font-semibold text-slate-900">Enable Padmé Length-Hiding (R3)</div>
+              <div className="mt-0.5 text-[11px] text-slate-600">
+                Pads encrypted plaintext inside an authenticated <code>PDM1</code> frame (&le;12% overhead,{' '}
+                <code>O(log log M)</code> size leakage) to resist file-length fingerprinting.
+              </div>
+            </div>
+          </label>
 
           <div className="flex justify-between">
             <button

@@ -407,6 +407,9 @@ def verify_package(registry: AlgorithmRegistry, ctx: VerifyContext) -> VerifyRep
                 decrypt_chunks(dek, nonce_prefix, doc_id, manifest_hash, pkg.payload, expected_cc)
             )
             plaintext = b"".join(pt_chunks)
+            if manifest.get("padding") == "padme":
+                from .padme import padme_unframe
+                plaintext = padme_unframe(plaintext)
 
             # Check witness signatures if generation > 1
             if int(wrap.get("generation", 1)) > 1:

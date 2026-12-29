@@ -35,6 +35,7 @@ class PrepareRequest(Base):
     shelf_life_years: int | None = Field(default=None, ge=1, le=100)
     urgency: Literal["normal", "urgent"] = "normal"
     combiner: str = "PQDX2-KitchenSink"
+    padding_mode: Literal["none", "padme"] = "none"
 
 
 class RejectRequest(Base):
@@ -141,6 +142,7 @@ async def prepare_document(
         shelf_life_years=body.shelf_life_years,
         urgency=body.urgency,
         combiner=body.combiner,
+        padding_mode=body.padding_mode,
     )
 
 

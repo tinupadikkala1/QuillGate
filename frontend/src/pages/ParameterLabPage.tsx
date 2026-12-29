@@ -4,6 +4,7 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import { BarChart3, Layers, Shield } from 'lucide-react';
 import { apiFetch, type ProfileItem } from '../api/client';
 import { KemCombinerLab } from '../components/KemCombinerLab';
+import { PadmeLeakageLab } from '../components/PadmeLeakageLab';
 import { ProfileChip, StatusChip } from '../components/ui/Chip';
 
 const SIZE_PRESETS = [
@@ -14,7 +15,7 @@ const SIZE_PRESETS = [
 ];
 
 export function ParameterLabPage() {
-  const [tab, setTab] = useState<'profiles' | 'combiners'>('profiles');
+  const [tab, setTab] = useState<'profiles' | 'combiners' | 'padme'>('profiles');
   const [docSize, setDocSize] = useState<number>(100 * 1024);
 
   const profilesQ = useQuery({
@@ -40,9 +41,9 @@ export function ParameterLabPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Parameter Lab (E2 / R1)</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Parameter Lab (E2 / R1 / R3)</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Compare cryptographic overhead, security rank, and hybrid KEM combiners across every PQDX profile.
+            Compare cryptographic overhead, hybrid KEM combiners, and Padmé length-hiding privacy across profiles.
           </p>
         </div>
         <StatusChip tone="blue" label={`${rows.filter((r) => r.enabled).length} / ${rows.length} Enabled`} />
@@ -67,10 +68,21 @@ export function ParameterLabPage() {
         >
           KEM Combiners &amp; Attacks (R1)
         </button>
+        <button
+          type="button"
+          onClick={() => setTab('padme')}
+          className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+            tab === 'padme' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+          }`}
+        >
+          Metadata Leakage &amp; Padmé (R3)
+        </button>
       </div>
 
       {tab === 'combiners' ? (
         <KemCombinerLab />
+      ) : tab === 'padme' ? (
+        <PadmeLeakageLab />
       ) : (
       <>
       {/* Document size selector */}
