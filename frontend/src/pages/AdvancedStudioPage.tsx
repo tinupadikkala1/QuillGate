@@ -4,6 +4,7 @@ import { Cloud, EyeOff, FileStack, Layers, Lock, ShieldCheck } from 'lucide-reac
 import { useAuth } from '../auth/AuthContext';
 import { apiFetch } from '../api/client';
 import { StatusChip } from '../components/ui/Chip';
+import { PredicateDisclosurePanel } from '../components/PredicateDisclosurePanel';
 
 type Tab = 'batch' | 'disclosure' | 'inspector' | 'cloud';
 
@@ -342,6 +343,7 @@ export function AdvancedStudioPage() {
       )}
 
       {tab === 'disclosure' && (
+        <div className="space-y-6">
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
           <h2 className="text-base font-bold text-slate-900">Selective Disclosure Builder (A6)</h2>
           <p className="text-xs text-slate-600">
@@ -443,6 +445,8 @@ export function AdvancedStudioPage() {
               </div>
             </div>
           )}
+        </div>
+        <PredicateDisclosurePanel />
         </div>
       )}
 
