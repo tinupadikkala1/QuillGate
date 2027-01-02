@@ -1,8 +1,10 @@
 """Integration test for A3 interactive t-of-n officer co-signing workflow."""
+import copy
 import io
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -11,6 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.config import Settings
 from app.main import create_app
+from pqdx_core.bundle import verify_offline_bundle
+from pqdx_core.canonical import canonical_json
+from pqdx_core.profiles import get_profile
+from pqdx_core.signing import ctx_cosign, sign_components
 from scripts.bootstrap_platform import bootstrap
 from scripts.seed_demo import DEMO_KEY_PASS, DEMO_PASS, seed
 
@@ -144,3 +150,55 @@ async def test_a3_interactive_t_of_n_cosigning(tmp_path: Path) -> None:
             assert chk09["status"] == "pass", chk09
             dl = await client.get(f"/api/v1/documents/{did}/plaintext", headers=hb)
             assert dl.status_code == 200 and dl.content == payload
+
+            # E3: the exported bundle proves the approval offline (OFF-06), without the server's database
+            bundle = (await client.get(f"/api/v1/documents/{did}/bundle", headers=hb)).json()
+            anchor = (await client.get("/api/v1/public/trust-anchor")).json()
+
+            def offline(b: dict[str, Any]) -> tuple[str, str]:
+                verdict, checks, _ = verify_offline_bundle(app.state.registry, b, anchor, file_bytes=payload)
+                return verdict, next(c.status for c in checks if c.id == "OFF-06")
+
+            assert offline(bundle) == ("VERIFIED", "pass")
+            officers = {c["officer_user_id"] for c in bundle["cosignatures"]}
+            assert len(officers) == 2
+
+            # One officer removed -> threshold no longer met
+            missing = copy.deepcopy(bundle)
+            drop = missing["cosignatures"][0]["officer_user_id"]
+            missing["cosignatures"] = [c for c in missing["cosignatures"] if c["officer_user_id"] != drop]
+            assert offline(missing) == ("NOT_VERIFIED", "fail")
+
+            # Altered signature -> rejected
+            forged = copy.deepcopy(bundle)
+            forged["cosignatures"][0]["signature_b64u"] = forged["cosignatures"][1]["signature_b64u"]
+            assert offline(forged) == ("NOT_VERIFIED", "fail")
+
+            # A real signature by the ordinary institution key cannot stand in for an officer's
+            vault = app.state.vault
+            manifest = bundle["document"]["manifest"]
+            staff_id = r_staff.json()["user"]["id"]
+            prof = get_profile(prof_id)
+            fake_uid, fake_role = drop, next(c["officer_role"] for c in bundle["cosignatures"] if c["officer_user_id"] == drop)
+            comps = sign_components(
+                app.state.registry,
+                prof,
+                [(kid, vault.get_secret(staff_id, kid)) for kid in manifest["sender"]["key_ids"]],
+                b"cosign/v2",
+                ctx_cosign(manifest["approval"]["policy_id"], fake_role, fake_uid, prof_id, did),
+                canonical_json(manifest),
+            )
+            impostor = copy.deepcopy(missing)
+            impostor["cosignatures"] += [
+                {
+                    "approval_policy_id": manifest["approval"]["policy_id"],
+                    "officer_user_id": fake_uid,
+                    "officer_role": fake_role,
+                    "component_index": c.component_index,
+                    "algorithm": c.algorithm,
+                    "key_id": c.key_id,
+                    "signature_b64u": c.signature_b64u,
+                }
+                for c in comps
+            ]
+            assert offline(impostor) == ("NOT_VERIFIED", "fail")

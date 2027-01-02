@@ -17,6 +17,7 @@ from ..db.base import Database
 from ..deps import get_audit, get_db, get_registry, get_settings, get_vault, require
 from ..services.audit_epoch_service import DOC_PROOF_EVENTS, AuditEpochService
 from ..services.audit_service import AuditService
+from ..services.document_service import load_cosignatures
 from ..services.key_service import PLATFORM_INST_ID, build_directory_entry
 from ..services.key_vault import KeyVault
 
@@ -133,11 +134,13 @@ async def export_document_bundle(
         for s in sig_rows
     ]
 
-    # Collect directory-signed entries for sender keys referenced by manifest
+    cosignatures = await load_cosignatures(db, doc_id, manifest)
+
+    # Collect directory-signed entries for the sender and officer keys that signed this document
     sender_kids: list[str] = list(manifest.get("sender", {}).get("key_ids", []))
     key_wrappers: list[dict[str, Any]] = []
     status_keys: list[dict[str, Any]] = []
-    for kid in sender_kids:
+    for kid in dict.fromkeys([*sender_kids, *(c["key_id"] for c in cosignatures)]):
         krow = await db.fetch_one("SELECT * FROM keys WHERE id = ?", (kid,))
         if krow is None:
             continue
@@ -210,7 +213,7 @@ async def export_document_bundle(
             "status": doc["status"],
         },
         "signatures": signatures,
-        "cosignatures": [],
+        "cosignatures": cosignatures,
         "receipts": [],
         "audit_proofs": audit_proofs,
     }

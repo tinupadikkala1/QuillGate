@@ -75,6 +75,28 @@ def validate_magic_bytes(ext: str, data: bytes) -> bool:
     return False
 
 
+async def load_cosignatures(db: Database, doc_id: str, manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    """Officer co-signature entries (A3) as carried in the package header and the offline bundle."""
+    rows = await db.fetch_all(
+        "SELECT signer_user_id, signer_role_label, component_index, algorithm, key_id, signature_b64u "
+        "FROM document_signatures WHERE document_id = ? AND kind = 'cosign' ORDER BY created_at ASC, component_index ASC",
+        (doc_id,),
+    )
+    policy_id = (manifest.get("approval") or {}).get("policy_id")
+    return [
+        {
+            "approval_policy_id": policy_id,
+            "officer_user_id": str(r["signer_user_id"]),
+            "officer_role": str(r["signer_role_label"] or ""),
+            "component_index": int(r["component_index"]),
+            "algorithm": r["algorithm"],
+            "key_id": r["key_id"],
+            "signature_b64u": r["signature_b64u"],
+        }
+        for r in rows
+    ]
+
+
 class DocumentService:
     """End-to-end document lifecycle service (C4–C8, E4, A8 base)."""
 
@@ -649,25 +671,7 @@ class DocumentService:
 
             # Build and store package v2 (including any A3 officer cosignatures)
             t4 = time.perf_counter()
-            cosig_rows = await self.db.fetch_all(
-                "SELECT signer_user_id, signer_role_label, component_index, algorithm, key_id, signature_b64u "
-                "FROM document_signatures WHERE document_id = ? AND kind = 'cosign' ORDER BY created_at ASC, component_index ASC",
-                (doc_id,),
-            )
-            cosig_entries: list[dict[str, Any]] = []
-            ap_id = (manifest.get("approval") or {}).get("policy_id")
-            for cr in cosig_rows:
-                cosig_entries.append(
-                    {
-                        "approval_policy_id": ap_id,
-                        "officer_user_id": str(cr["signer_user_id"]),
-                        "officer_role": str(cr["signer_role_label"] or ""),
-                        "component_index": int(cr["component_index"]),
-                        "algorithm": cr["algorithm"],
-                        "key_id": cr["key_id"],
-                        "signature_b64u": cr["signature_b64u"],
-                    }
-                )
+            cosig_entries = await load_cosignatures(self.db, doc_id, manifest)
             header = {
                 "manifest": manifest,
                 "signatures": sig_entries,

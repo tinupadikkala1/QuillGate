@@ -1,5 +1,6 @@
 """backend/app/routers/advanced.py - endpoints for A2-A8, E4 chunk explorer, and E5 cloud status."""
 import json
+import logging
 import os
 import time
 from typing import Any
@@ -8,7 +9,8 @@ from fastapi import APIRouter, Depends, Query
 from pqdx_core.algorithms import AlgorithmRegistry
 from pqdx_core.batch import build_batch_header, build_batch_proofs, header_bytes
 from pqdx_core.canonical import b64u_decode, b64u_encode, canonical_json, hex_decode, lp, sha256, u32
-from pqdx_core.envelope_core import decrypt_chunks, derive_kek, encrypt_chunks, unwrap_dek, wrap_dek
+from pqdx_core.combiners import DEFAULT_COMBINER, derive_kek_with_combiner, validate_combiner_for_profile
+from pqdx_core.envelope_core import decrypt_chunks, encrypt_chunks, unwrap_dek, wrap_dek
 from pqdx_core.evidence import evidence_hash_hex, seal_hash_hex, snapshot_hash_hex, validate_chain
 from pqdx_core.package import build_package, parse_package
 from pqdx_core.profiles import get_profile, is_profile_enabled
@@ -38,6 +40,7 @@ from ..services.key_service import PLATFORM_INST_ID
 from ..services.key_vault import KeyVault
 from ..storage.base import ObjectStorage
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["advanced"])
 
 
@@ -868,7 +871,19 @@ async def run_rewrap_migration(
             # Unwrap existing DEK without touching encrypted payload chunks
             old_sss = [reg.get_kem(old_prof.kem[i]).decaps(old_sks[i], old_cts[i]) for i in range(len(old_prof.kem))]
             old_sender_for_kek = inst_id if old_gen > 1 else doc["sender_institution_id"]
-            old_kek = derive_kek(old_sss, old_prof.name, doc_id, old_sender_for_kek, inst_id, old_kem_ids[0], old_cts, old_pks)
+            old_combiner = str(old_wrap.get("combiner") or DEFAULT_COMBINER)
+            old_kek = derive_kek_with_combiner(
+                old_combiner,
+                old_sss,
+                old_prof.name,
+                doc_id,
+                old_sender_for_kek,
+                inst_id,
+                old_kem_ids[0],
+                old_cts,
+                old_pks,
+                kem_algs=old_prof.kem,
+            )
             dek = unwrap_dek(
                 old_kek,
                 b64u_decode(old_wrap["wrapped_dek_b64u"]),
@@ -911,7 +926,24 @@ async def run_rewrap_migration(
                 ct, ss = reg.get_kem(kalg).encaps(target_kem_pks[i])
                 new_cts.append(ct)
                 new_sss.append(ss)
-            new_kek = derive_kek(new_sss, target_prof.name, doc_id, inst_id, inst_id, target_kem_ids[0], new_cts, target_kem_pks)
+            # Keep the document's combiner; QSF needs two KEM components, so other targets use the default
+            new_combiner = old_combiner
+            try:
+                validate_combiner_for_profile(new_combiner, target_prof.kem)
+            except ValueError:
+                new_combiner = DEFAULT_COMBINER
+            new_kek = derive_kek_with_combiner(
+                new_combiner,
+                new_sss,
+                target_prof.name,
+                doc_id,
+                inst_id,
+                inst_id,
+                target_kem_ids[0],
+                new_cts,
+                target_kem_pks,
+                kem_algs=target_prof.kem,
+            )
             new_nonce = os.urandom(12)
             new_wdek = wrap_dek(new_kek, active_dek, doc_id, inst_id, new_nonce)
             new_wrap_id = new_id()
@@ -948,8 +980,8 @@ async def run_rewrap_migration(
                 Stmt(
                     "INSERT INTO key_wraps (id, document_id, recipient_institution_id, is_sender_copy, generation, "
                     "profile_id, kem_key_ids_json, kem_algorithms_json, kem_ciphertexts_json, wrap_nonce_b64u, "
-                    "wrapped_dek_b64u, is_current, migration_id, package_object_key, payload_sha256_hex, created_at) "
-                    "VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
+                    "wrapped_dek_b64u, is_current, migration_id, package_object_key, payload_sha256_hex, combiner, created_at) "
+                    "VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
                     (
                         new_wrap_id,
                         doc_id,
@@ -964,6 +996,7 @@ async def run_rewrap_migration(
                         mig_id,
                         priv_obj_key,
                         priv_payload_sha,
+                        new_combiner,
                         now,
                     ),
                 ),
@@ -1014,14 +1047,19 @@ async def run_rewrap_migration(
                     "witness_algorithms": [c.algorithm for c in w_comps],
                 }
             )
-        except ApiError as exc:
+        except Exception as exc:  # one bad document must not abort the run or leave it RUNNING
             failed_n += 1
+            if isinstance(exc, ApiError):
+                code, detail = exc.code, exc.message
+            else:
+                logger.exception("Envelope migration failed for document %s", doc_id)
+                code, detail = "MIGRATION_FAILED", "The document could not be migrated; its existing key wrap is unchanged."
             await db.execute(
                 "INSERT INTO envelope_migration_items (id, migration_id, document_id, old_wrap_id, status, error_code) "
                 "VALUES (?, ?, ?, ?, 'FAILED', ?)",
-                (new_id(), mig_id, doc_id, old_wrap["id"], exc.code),
+                (new_id(), mig_id, doc_id, old_wrap["id"], code),
             )
-            item_results.append({"document_id": doc_id, "status": "FAILED", "error_code": exc.code, "detail": exc.message})
+            item_results.append({"document_id": doc_id, "status": "FAILED", "error_code": code, "detail": detail})
 
     final_status = "COMPLETED" if (done_n > 0 and failed_n == 0) else ("PARTIAL" if done_n > 0 else "FAILED")
     finished_at = utc_now_iso()
@@ -1500,7 +1538,18 @@ async def dispatch_merkle_batch(
                 ct, ss = reg.get_kem(kalg).encaps(rk_pks[i])
                 cts.append(ct)
                 sss.append(ss)
-            kek = derive_kek(sss, profile.name, did, user["institution_id"], rid, rk_ids[0], cts, rk_pks)
+            kek = derive_kek_with_combiner(
+                DEFAULT_COMBINER,
+                sss,
+                profile.name,
+                did,
+                user["institution_id"],
+                rid,
+                rk_ids[0],
+                cts,
+                rk_pks,
+                kem_algs=profile.kem,
+            )
             wn = os.urandom(12)
             wdek = wrap_dek(kek, dek, did, rid, wn)
             ct_b64 = [b64u_encode(c) for c in cts]
@@ -2035,7 +2084,19 @@ async def add_recipients_post_send(
 
     # Unwrap DEK from sender copy
     sss = [reg.get_kem(profile.kem[i]).decaps(s_kem_sks[i], s_kem_cts[i]) for i in range(len(profile.kem))]
-    kek = derive_kek(sss, profile.name, doc_id, user["institution_id"], user["institution_id"], s_kem_ids[0], s_kem_cts, s_kem_pks)
+    combiner = str(sender_wrap.get("combiner") or DEFAULT_COMBINER)
+    kek = derive_kek_with_combiner(
+        combiner,
+        sss,
+        profile.name,
+        doc_id,
+        user["institution_id"],
+        user["institution_id"],
+        s_kem_ids[0],
+        s_kem_cts,
+        s_kem_pks,
+        kem_algs=profile.kem,
+    )
     dek = unwrap_dek(kek, b64u_decode(sender_wrap["wrapped_dek_b64u"]), doc_id, user["institution_id"], b64u_decode(sender_wrap["wrap_nonce_b64u"]))
 
     now = utc_now_iso()
@@ -2079,14 +2140,25 @@ async def add_recipients_post_send(
             r_cts.append(ct)
             r_sss.append(ss)
 
-        r_kek = derive_kek(r_sss, profile.name, doc_id, user["institution_id"], rid, r_kem_ids[0], r_cts, r_pks)
+        r_kek = derive_kek_with_combiner(
+            combiner,
+            r_sss,
+            profile.name,
+            doc_id,
+            user["institution_id"],
+            rid,
+            r_kem_ids[0],
+            r_cts,
+            r_pks,
+            kem_algs=profile.kem,
+        )
         r_nonce = os.urandom(12)
         r_wdek = wrap_dek(r_kek, dek, doc_id, rid, r_nonce)
         stmts.append(
             Stmt(
                 "INSERT INTO key_wraps (id, document_id, recipient_institution_id, is_sender_copy, generation, "
                 "profile_id, kem_key_ids_json, kem_algorithms_json, kem_ciphertexts_json, wrap_nonce_b64u, "
-                "wrapped_dek_b64u, is_current, created_at) VALUES (?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, 1, ?)",
+                "wrapped_dek_b64u, is_current, combiner, created_at) VALUES (?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
                 (
                     new_id(),
                     doc_id,
@@ -2097,6 +2169,7 @@ async def add_recipients_post_send(
                     json.dumps([b64u_encode(c) for c in r_cts]),
                     b64u_encode(r_nonce),
                     b64u_encode(r_wdek),
+                    combiner,
                     now,
                 ),
             )

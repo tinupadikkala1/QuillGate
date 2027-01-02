@@ -134,3 +134,95 @@ async def test_r1_combiner_lab_and_classical_fallback(tmp_path: Path) -> None:
                     insp = (await client.get(f"/api/v1/documents/{d}/inspector", headers=hb)).json()
                     assert insp["combiner"] == combiner
                     assert all(w["combiner"] == combiner for w in insp["key_wraps"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not _liboqs_present(), reason="liboqs shared library not accessible in this environment")
+@pytest.mark.parametrize(
+    ("combiner", "steps"),
+    [
+        ("PQDX2-KitchenSink", [(7, "PQDX2-KitchenSink")]),
+        ("PQDX2-DualPRF", [(7, "PQDX2-DualPRF")]),
+        # CROSS_DUAL has two KEMs so QSF is kept; LATTICE_L5 has one, so QSF cannot apply and the default is used
+        ("PQDX2-QSF", [(5, "PQDX2-QSF"), (7, "PQDX2-KitchenSink")]),
+    ],
+)
+async def test_r1_combiners_survive_recipient_add_and_migration(
+    tmp_path: Path, combiner: str, steps: list[tuple[int, str]]
+) -> None:
+    cfg = _cfg(tmp_path)
+    await bootstrap(cfg, require_liboqs=True)
+    await seed(cfg, require_liboqs=True)
+    app = create_app(cfg, require_liboqs=True)
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            hdrs: dict[str, dict[str, str]] = {}
+            insts: dict[str, str] = {}
+            for name in ("college-a", "hospital-b", "university-c"):
+                r = await client.post("/api/v1/auth/login", json={"email": f"staff@{name}.test", "password": DEMO_PASS})
+                h = hdrs[name] = {"Authorization": f"Bearer {r.json()['access_token']}"}
+                insts[name] = r.json()["user"]["institution"]["id"]
+                ks = (await client.get("/api/v1/keys/mine", headers=h)).json()
+                kids = [k["id"] for k in ks if k["status"] == "active" and k["purpose"] in ("sig", "kem")]
+                un = await client.post("/api/v1/keys/unlock", headers=h, json={"key_ids": kids, "passphrase": DEMO_KEY_PASS})
+                assert un.status_code == 200
+            ha, hb, hc = hdrs["college-a"], hdrs["hospital-b"], hdrs["university-c"]
+            payload = f"Combiner lifecycle {combiner}\n".encode() * 8
+
+            async def assert_opens(did: str, h: dict[str, str]) -> None:
+                vr = await client.post(f"/api/v1/documents/{did}/verify", headers=h)
+                assert vr.status_code == 200 and vr.json()["overall"] == "verified", vr.text
+                dl = await client.get(f"/api/v1/documents/{did}/plaintext", headers=h)
+                assert dl.status_code == 200 and dl.content == payload
+
+            up = await client.post(
+                "/api/v1/documents",
+                headers=ha,
+                files={"file": ("c.txt", io.BytesIO(payload), "text/plain")},
+                data={"title": combiner, "document_type": "circular"},
+            )
+            did = up.json()["id"]
+            pr = await client.post(
+                f"/api/v1/documents/{did}/prepare",
+                headers=ha,
+                json={"recipient_institution_ids": [insts["hospital-b"]], "profile_id": 3, "combiner": combiner},
+            )
+            assert pr.status_code == 200, pr.text
+            assert (await client.post(f"/api/v1/documents/{did}/send", headers=ha)).status_code == 200
+
+            # A8: a recipient added after sending can verify and decrypt
+            add = await client.post(
+                f"/api/v1/documents/{did}/recipients/add",
+                headers=ha,
+                json={"recipient_institution_ids": [insts["university-c"]], "note": "late recipient"},
+            )
+            assert add.status_code == 201, add.text
+            assert (await client.post(f"/api/v1/documents/{did}/accept", headers=hc)).status_code == 200
+            await assert_opens(did, hc)
+
+            # A4: every migration step (the last one fully re-encrypts) still verifies and decrypts
+            assert (await client.post(f"/api/v1/documents/{did}/accept", headers=hb)).status_code == 200
+            for mode, (target, expected) in [("rewrap", s) for s in steps] + [("reencrypt", (3, steps[-1][1]))]:
+                mig = await client.post(
+                    "/api/v1/migrations/run",
+                    headers=hb,
+                    json={"document_ids": [did], "target_profile_id": target, "mode": mode},
+                )
+                assert mig.status_code == 201 and mig.json()["status"] == "COMPLETED", mig.text
+                row = await app.state.db.fetch_one(
+                    "SELECT combiner, profile_id FROM key_wraps WHERE document_id = ? AND recipient_institution_id = ? AND is_current = 1",
+                    (did, insts["hospital-b"]),
+                )
+                assert row is not None and (row["profile_id"], row["combiner"]) == (target, expected)
+                await assert_opens(did, hb)
+
+            # A damaged wrap is reported as FAILED; the migration never stays RUNNING and the old wrap is untouched
+            await app.state.db.execute(
+                "UPDATE key_wraps SET wrap_nonce_b64u = 'AAAAAAAAAAAAAAAA' WHERE document_id = ? AND recipient_institution_id = ? AND is_current = 1",
+                (did, insts["hospital-b"]),
+            )
+            broken = await client.post("/api/v1/migrations/run", headers=hb, json={"document_ids": [did], "target_profile_id": 2})
+            assert broken.status_code == 201, broken.text
+            assert broken.json()["status"] == "FAILED" and broken.json()["items"][0]["error_code"] == "MIGRATION_FAILED"
+            running = await app.state.db.fetch_one("SELECT COUNT(*) AS n FROM envelope_migrations WHERE status = 'RUNNING'")
+            assert running is not None and running["n"] == 0

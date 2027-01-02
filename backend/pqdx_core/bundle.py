@@ -315,6 +315,24 @@ def verify_offline_bundle(
             for entry in bundle.get("cosignatures", []):
                 k = (entry["officer_user_id"], entry["officer_role"], entry["approval_policy_id"])
                 grouped.setdefault(k, []).append(entry)
+            sender_inst_id = manifest["sender"]["institution_id"]
+
+            def officer_key_ok(c: SigComponent, uid: str) -> bool:
+                """Same rule as CHK-09: the key is this officer's own officer_sig key, trusted at send time."""
+                ke = keys_map.get(c.key_id)
+                st = status_by_key.get(c.key_id)
+                if ke is None or st is None or c.component_index >= len(profile.sig):
+                    return False
+                revoked_at = st.get("revoked_effective_at")
+                return bool(
+                    ke["purpose"] == "officer_sig"
+                    and ke["owner_user_id"] == uid
+                    and ke["institution_id"] == sender_inst_id
+                    and ke["algorithm"] == profile.sig[c.component_index]
+                    and ke["valid_from"] <= sent_at <= ke["valid_until"]
+                    and not (revoked_at and revoked_at <= sent_at)
+                )
+
             verified: list[VerifiedCosig] = []
             for (uid, role, pid), entries in grouped.items():
                 entries.sort(key=lambda e: int(e["component_index"]))
@@ -322,6 +340,8 @@ def verify_offline_bundle(
                     SigComponent(int(e["component_index"]), e["algorithm"], e["key_id"], e["signature_b64u"])
                     for e in entries
                 ]
+                if not all(officer_key_ok(c, uid) for c in comps):
+                    continue
                 pks = [(c.key_id, b64u_decode(keys_map[c.key_id]["public_key_b64u"])) for c in comps]
                 ok, _ = verify_components(
                     registry,
