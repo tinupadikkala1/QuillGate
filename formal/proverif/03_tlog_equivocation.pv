@@ -23,6 +23,10 @@ event SplitViewAccepted(bitstring, bitstring, bitstring).
 query s: bitstring, r1: bitstring, r2: bitstring;
   event(WitnessCosigned(s, r1)) && event(WitnessCosigned(s, r2)) ==> r1 = r2.
 
+(* Sanity check: this step is reachable, so the proof above is not vacuous (expected: false) *)
+query x1: bitstring, x2: bitstring;
+  event(WitnessCosigned(x1, x2)).
+
 (* Honest atomic witness: commits once per tree_size slot and only re-signs matching roots.
  * Note: ProVerif 2.05 caught a TOCTOU equivocation trace on an unlocked concurrent
  * `get seen_heads ... else insert seen_heads` pattern, so we serialize the slot commit.

@@ -24,6 +24,10 @@ event VerifierAcceptedMigration(bitstring, bitstring, bitstring).
 query d: bitstring, g: bitstring, p: bitstring;
   event(VerifierAcceptedMigration(d, g, p)) ==> event(MigrationWitnessed(d, g, p)).
 
+(* Sanity check: this step is reachable, so the proof above is not vacuous (expected: false) *)
+query x1: bitstring, x2: bitstring, x3: bitstring;
+  event(VerifierAcceptedMigration(x1, x2, x3)).
+
 let Migrator(sk_mig: skey) =
   event MigrationWitnessed(doc_id, gen2, target_prof);
   out(c, sign((tag_witness, doc_id, gen2, target_prof), sk_mig)).

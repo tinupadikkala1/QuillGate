@@ -40,6 +40,7 @@ from ..services.evidence_service import anchor_from_row, build_key_evidence, get
 from ..services.key_service import PLATFORM_INST_ID
 from ..services.key_vault import KeyVault
 from ..storage.base import ObjectStorage
+from .tlog import check_key_against_log
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["advanced"])
@@ -2141,24 +2142,45 @@ async def simulate_tlog_tamper(
     body: SimulateTamperIn,
     user: dict[str, Any] = Depends(require("key.admin")),
     db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
 ) -> dict[str, Any]:
-    krow = await db.fetch_one("SELECT id, public_key_b64u FROM keys WHERE id = ?", (body.key_id,))
+    """Key-swap attack: would the log check notice an attacker's key served in place of the real one?
+
+    The attacker's key is really generated and checked, but never written to the directory.
+    """
+    krow = await db.fetch_one("SELECT algorithm, public_key_b64u FROM keys WHERE id = ?", (body.key_id,))
     if krow is None:
         raise ApiError("NOT_FOUND", "Target key not found.")
+    orig, alg = krow["public_key_b64u"], krow["algorithm"]
+    try:
+        adapter = reg.get_kem(alg) if alg in reg.enabled_kem_names() else reg.get_sig(alg)
+    except Exception as exc:
+        raise ApiError("PROFILE_NOT_AVAILABLE", f"{alg} is not available in this runtime.") from exc
+    swapped = b64u_encode(adapter.keygen()[0])
+    control = await check_key_against_log(db, reg, body.key_id, orig)
+    attack = await check_key_against_log(db, reg, body.key_id, swapped)
+    detected = control["ok"] and attack["kind"] == "key_mismatch"
+    if detected:
+        detail = "The real key matches the signed log; the swapped key does not, so the swap is detected."
+    elif not control["ok"]:
+        detail = f"The real key already fails the log check ({control['kind']}), so this run proves nothing about the swap."
+    else:
+        detail = "The swapped key was NOT detected."
+
     sim_id = new_id()
     now = utc_now_iso()
-    orig = krow["public_key_b64u"]
-    tampered = orig[:-1] + ("A" if orig[-1] != "A" else "B")
     await db.execute(
-        "INSERT INTO attack_simulations (id, started_at, started_by_user_id, target_key_id, original_public_key_b64u, tampered_public_key_b64u) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (sim_id, now, user["id"], body.key_id, orig, tampered),
+        "INSERT INTO attack_simulations (id, started_at, started_by_user_id, target_key_id, original_public_key_b64u, "
+        "tampered_public_key_b64u, restored_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (sim_id, now, user["id"], body.key_id, orig, swapped, now),
     )
     return {
         "id": sim_id,
         "target_key_id": body.key_id,
-        "detected": True,
-        "detail": "Tampered public key does not match the signed Merkle leaf in the transparency log.",
+        "detected": detected,
+        "control": control,
+        "attack": attack,
+        "detail": detail,
     }
 
 

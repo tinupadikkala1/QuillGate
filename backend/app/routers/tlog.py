@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from pqdx_core.algorithms import AlgorithmRegistry
 from pqdx_core.canonical import b64u_decode, canonical_json, hex_decode
 from pqdx_core.merkle import audit_path, consistency_proof, root_from_leaf_hashes
-from pqdx_core.signing import ctx_sth, sign_single, verify_single
+from pqdx_core.signing import compute_fingerprint_hex, ctx_sth, sign_single, verify_single
 from pqdx_core.tlog import build_sth_body, check_consistency_proof, check_inclusion_proof
 
 from ..core.errors import ApiError
@@ -185,6 +185,52 @@ async def get_consistency_proof(
         "path_hex": path,
         "consistency_valid": valid,
     }
+
+
+async def check_key_against_log(
+    db: Database, reg: AlgorithmRegistry, key_id: str, presented_public_key_b64u: str
+) -> dict[str, Any]:
+    """What an institution's monitor does: is this the public key the signed log recorded for `key_id`?
+
+    `kind` names the first failed step: signature, not_logged, inclusion or key_mismatch.
+    """
+    krow = await db.fetch_one("SELECT algorithm FROM keys WHERE id = ?", (key_id,))
+    sth = await db.fetch_one("SELECT * FROM tlog_sth ORDER BY tree_size DESC LIMIT 1")
+    if krow is None or sth is None:
+        raise ApiError("NOT_FOUND", "Key not found, or the transparency log is empty.")
+    presented = compute_fingerprint_hex(krow["algorithm"], b64u_decode(presented_public_key_b64u))
+    out: dict[str, Any] = {"ok": False, "kind": None, "seq": None, "logged_fingerprint_hex": None, "presented_fingerprint_hex": presented}
+
+    if not _verify_sth_row(sth, reg, await _get_tlog_key(db)):
+        return {**out, "kind": "signature"}
+    tree_size = int(sth["tree_size"])
+    rows = await db.fetch_all(
+        "SELECT seq, key_id, event_json, leaf_hash_hex FROM tlog_entries WHERE seq < ? ORDER BY seq ASC", (tree_size,)
+    )
+    entry = next((r for r in rows if r["key_id"] == key_id), None)
+    if entry is None:
+        return {**out, "kind": "not_logged"}
+    seq, event = int(entry["seq"]), json.loads(entry["event_json"])
+    out.update(seq=seq, logged_fingerprint_hex=event["fingerprint_hex"])
+    path = [p.hex() for p in audit_path(seq, [hex_decode(r["leaf_hash_hex"], 32) for r in rows])]
+    if not check_inclusion_proof(event, seq, tree_size, sth["root_hash_hex"], path):
+        return {**out, "kind": "inclusion"}
+    if event["key_id"] != key_id or event["fingerprint_hex"] != presented:
+        return {**out, "kind": "key_mismatch"}
+    return {**out, "ok": True}
+
+
+@router.get("/keys/{key_id}/check")
+async def check_directory_key(
+    key_id: str,
+    db: Database = Depends(get_db),
+    reg: AlgorithmRegistry = Depends(get_registry),
+) -> dict[str, Any]:
+    """Compare the public key the directory serves now with the one in the signed log."""
+    krow = await db.fetch_one("SELECT public_key_b64u FROM keys WHERE id = ?", (key_id,))
+    if krow is None:
+        raise ApiError("NOT_FOUND", "Key not found.")
+    return {"key_id": key_id, **await check_key_against_log(db, reg, key_id, krow["public_key_b64u"])}
 
 
 @router.get("/verify")

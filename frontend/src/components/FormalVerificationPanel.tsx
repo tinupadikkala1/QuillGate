@@ -27,7 +27,7 @@ interface RunRes {
   expected_holds: boolean;
   matched_expected: boolean;
   elapsed_ms: number;
-  results: Array<{ query: string; outcome: string }>;
+  results: Array<{ query: string; outcome: string; kind: 'property' | 'reachability' }>;
   trace_excerpt: string;
 }
 
@@ -122,6 +122,27 @@ export function FormalVerificationPanel() {
                   {r.matched_expected ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
                   {r.matched_expected ? 'Matched expected' : 'Unexpected result'} ({r.elapsed_ms} ms)
                 </div>
+              )}
+              {r && (
+                <ul className="space-y-1 text-[11px] text-slate-600">
+                  {r.results.map((q) => (
+                    <li key={q.query} className="break-all">
+                      <span className="font-semibold text-slate-800">
+                        {q.kind === 'reachability'
+                          ? q.outcome === 'false'
+                            ? 'Not vacuous'
+                            : 'Vacuous'
+                          : q.outcome === 'true'
+                          ? 'Proved'
+                          : q.outcome === 'false'
+                          ? 'Attack found'
+                          : 'Not proved'}
+                        :
+                      </span>{' '}
+                      <span className="font-mono">{q.query}</span>
+                    </li>
+                  ))}
+                </ul>
               )}
               <div className="flex flex-wrap gap-2 pt-1">
                 <button

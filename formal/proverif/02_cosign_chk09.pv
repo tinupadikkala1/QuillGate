@@ -25,6 +25,10 @@ event VerifierAcceptedCosig(bitstring, bitstring, bitstring, bitstring).
 query pid: bitstring, r: bitstring, d: bitstring, m: bitstring;
   event(VerifierAcceptedCosig(pid, r, d, m)) ==> event(OfficerCosigned(pid, r, d, m)).
 
+(* Sanity check: this step is reachable, so the proof above is not vacuous (expected: false) *)
+query x1: bitstring, x2: bitstring, x3: bitstring, x4: bitstring;
+  event(VerifierAcceptedCosig(x1, x2, x3, x4)).
+
 let Officer(sk_off: skey, doc_id: bitstring, manifest_hash: bitstring) =
   event OfficerCosigned(policy_id, role_reg, doc_id, manifest_hash);
   let sig = sign((tag_cosign, policy_id, role_reg, doc_id, manifest_hash), sk_off) in

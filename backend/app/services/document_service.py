@@ -75,6 +75,18 @@ def validate_magic_bytes(ext: str, data: bytes) -> bool:
     return False
 
 
+# documents.package_sha256_hex is UNIQUE: recording the same package a second time is refused (PACKAGE_REPLAY)
+MARK_SENT_SQL = (
+    "UPDATE documents SET status = 'SENT', sent_at = ?, package_object_key = ?, "
+    "package_size_bytes = ?, package_sha256_hex = ?, payload_sha256_hex = ?, draft_path = NULL "
+    "WHERE id = ? AND status = 'READY'"
+)
+
+
+def is_replay_error(exc: Exception) -> bool:
+    return "UNIQUE" in str(exc).upper()
+
+
 async def load_cosignatures(db: Database, doc_id: str, manifest: dict[str, Any]) -> list[dict[str, Any]]:
     """Officer co-signature entries (A3) as carried in the package header and the offline bundle."""
     rows = await db.fetch_all(
@@ -725,9 +737,7 @@ class DocumentService:
                 await self.db.batch(
                     [
                         Stmt(
-                            "UPDATE documents SET status = 'SENT', sent_at = ?, package_object_key = ?, "
-                            "package_size_bytes = ?, package_sha256_hex = ?, payload_sha256_hex = ?, draft_path = NULL "
-                            "WHERE id = ? AND status = 'READY'",
+                            MARK_SENT_SQL,
                             (now, obj_key, len(pkg_bytes), pkg_sha, payload_sha, doc_id),
                         ),
                         *rec_stmts,
@@ -738,7 +748,7 @@ class DocumentService:
                 )
             except Exception as exc:
                 await self.storage.delete(obj_key)
-                if "UNIQUE" in str(exc).upper():
+                if is_replay_error(exc):
                     raise ApiError("PACKAGE_REPLAY", "Identical package already exists.") from exc
                 raise
 

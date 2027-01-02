@@ -24,7 +24,7 @@ MODEL_CATALOG: dict[str, dict[str, Any]] = {
         "linked_feature": "R1 / envelope_core.py",
         "is_mutant": False,
         "expected_holds": True,
-        "description": "Proves DEK secrecy even when the classical shared secret is compromised.",
+        "description": "Proves DEK and payload secrecy with the classical secret leaked, and that a recipient only accepts what the sender sent.",
     },
     "01_envelope_kek__mutant": {
         "id": "01_envelope_kek__mutant",
@@ -33,7 +33,7 @@ MODEL_CATALOG: dict[str, dict[str, Any]] = {
         "linked_feature": "R1 negative control",
         "is_mutant": True,
         "expected_holds": False,
-        "description": "Deliberately omits ss_pq from the KDF; ProVerif must find a secrecy attack.",
+        "description": "Deliberately omits ss_pq from the KDF; ProVerif must break secrecy and recipient agreement.",
     },
     "02_cosign_chk09": {
         "id": "02_cosign_chk09",
@@ -116,8 +116,20 @@ def parse_proverif_output(stdout: str) -> list[dict[str, str]]:
     """Parse RESULT lines from ProVerif stdout."""
     findings: list[dict[str, str]] = []
     for m in _RESULT_RE.finditer(stdout):
-        findings.append({"query": m.group(1).strip(), "outcome": m.group(2).strip()})
+        query, outcome = m.group(1).strip(), m.group(2).strip()
+        # "not event(X) is false" means X can happen: the sanity check that a proof about X is not vacuous
+        kind = "reachability" if query.startswith("not event(") else "property"
+        findings.append({"query": query, "outcome": outcome, "kind": kind})
     return findings
+
+
+def results_match(expected_holds: bool, parsed: list[dict[str, str]]) -> bool:
+    """Base models: every property holds and is shown not to be vacuous. Mutants: a property is broken."""
+    props = [p["outcome"] for p in parsed if p["kind"] == "property"]
+    if not expected_holds:
+        return "false" in props
+    reach = [p["outcome"] for p in parsed if p["kind"] == "reachability"]
+    return bool(props) and bool(reach) and all(o == "true" for o in props) and all(o == "false" for o in reach)
 
 
 def run_model(model_id: str, timeout_s: int = 60) -> dict[str, Any]:
@@ -147,9 +159,7 @@ def run_model(model_id: str, timeout_s: int = 60) -> dict[str, Any]:
         raise ApiError("INTERNAL_ERROR", f"ProVerif timed out after {timeout_s}s for {model_id}") from exc
     elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
     parsed = parse_proverif_output(proc.stdout)
-    all_true = bool(parsed) and all(p["outcome"] == "true" for p in parsed)
-    any_false = any(p["outcome"] == "false" for p in parsed)
-    matched_expected = all_true if meta["expected_holds"] else any_false
+    matched_expected = results_match(meta["expected_holds"], parsed)
     return {
         "model_id": model_id,
         "title": meta["title"],

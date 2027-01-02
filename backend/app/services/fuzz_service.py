@@ -2,7 +2,9 @@
 import copy
 import json
 import os
+import sqlite3
 import struct
+from contextlib import closing
 from typing import Any
 
 from pqdx_core.algorithms import AlgorithmRegistry
@@ -34,6 +36,8 @@ from pqdx_core.signing import (
 from pqdx_core.verify import VerifyContext, verify_package
 
 from ..core.clock import utc_now_iso
+from ..db.migrator import MIGRATIONS_DIR
+from .document_service import MARK_SENT_SQL, is_replay_error
 
 
 def _make_dir_entry(
@@ -267,6 +271,37 @@ def _verify_pkg_obs(
         return {"outcome": "rejected", "failed_checks": [], "warned_checks": [], "error_code": None, "exception": str(exc)}
 
 
+def _replay_obs(pkg: bytes) -> dict[str, Any]:
+    """Record `pkg` as sent twice, with the statement and database schema real sends use (in-memory sandbox)."""
+    obs: dict[str, Any] = {"outcome": "accepted", "failed_checks": [], "warned_checks": [], "error_code": None, "exception": None}
+    with closing(sqlite3.connect(":memory:")) as con:
+        for sql_file in sorted(MIGRATIONS_DIR.glob("*.sql")):
+            con.executescript(sql_file.read_text(encoding="utf-8"))
+        con.execute("PRAGMA foreign_keys = OFF")  # only the documents table matters here
+        for doc_id in ("first", "other", "replayed"):
+            con.execute(
+                "INSERT INTO documents (id, sender_institution_id, sender_user_id, kind, document_type, title, original_filename, "
+                "mime_type, size_bytes, sha256_hex, status, created_at) "
+                "VALUES (?, 'i', 'u', 'file', 'circular', 'Replay', 'r.txt', 'text/plain', 1, 'x', 'READY', 'now')",
+                (doc_id,),
+            )
+
+        def submit(doc_id: str, data: bytes) -> None:
+            digest = sha256(data).hex()
+            con.execute(MARK_SENT_SQL, ("now", f"{doc_id}.pqdx", len(data), digest, digest, doc_id))
+
+        submit("first", pkg)
+        submit("other", pkg + b"x")  # control: a different package must still be accepted
+        try:
+            submit("replayed", pkg)
+        except sqlite3.IntegrityError as exc:
+            if is_replay_error(exc):
+                obs.update(outcome="rejected", error_code="PACKAGE_REPLAY")
+            else:
+                obs.update(outcome="rejected", exception=str(exc))
+    return obs
+
+
 def run_fuzz_suite(reg: AlgorithmRegistry, *, seed: int = 20261228, profile_ids: list[int] | None = None, random_mutants: int = 8) -> dict[str, Any]:
     ek, es = reg.enabled_kem_names(), reg.enabled_sig_names()
     enabled = [pid for pid in (profile_ids or sorted(PROFILES)) if pid in PROFILES and is_profile_enabled(pid, ek, es)[0]]
@@ -365,11 +400,7 @@ def run_fuzz_suite(reg: AlgorithmRegistry, *, seed: int = 20261228, profile_ids:
                 v2_pol = Policy(version=2, effective_from="2025-01-01T00:00:00.000000Z", allowed_profile_ids=(2, 3, 7), default_profile_id=3, min_rank=50, emergency_mode=False)
                 record(op, [_verify_pkg_obs(reg, fx, build_package(profile_id=pid, policy_version=1, header=h, payload=fx["payload"]), stored_manifest_override=m_str, policies_override=[v2_pol])])
             elif oid == "FZ-16":
-                # Deterministic replay guard check: duplicate package digest matches seen set
-                seen = {sha256(fx["pkg"]).hex()}
-                is_replay = sha256(fx["pkg"]).hex() in seen
-                obs = {"outcome": "rejected" if is_replay else "accepted", "failed_checks": [], "warned_checks": [], "error_code": "PACKAGE_REPLAY" if is_replay else None, "exception": None}
-                record(op, [obs])
+                record(op, [_replay_obs(fx["pkg"])])
             elif oid == "FZ-17":
                 offs = truncation_offsets(len(fx["pkg"]), 8, [5, 16, payload_off])
                 record(op, [_verify_pkg_obs(reg, fx, fx["pkg"][:o]) for o in offs])

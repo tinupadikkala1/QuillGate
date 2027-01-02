@@ -1,10 +1,13 @@
 (* formal/proverif/01_envelope_kek.pv
- * QuillGate / PQDX v2 - Hybrid KEM Envelope & KEK Secrecy Model (R1 / R4)
+ * QuillGate / PQDX v2 - Hybrid KEM Envelope, KEK Secrecy & Recipient Agreement (R1 / R4)
  *
  * Models:
- *   - Hybrid KEM (classical + post-quantum) transcript-bound combiner (PQDX2-KitchenSink / QSF)
- *   - Classical component secret is COMPROMISED (leaked on public channel c)
- *   - Proves DEK secrecy and injective recipient binding hold as long as PQ component stays secure.
+ *   - Hybrid KEM (classical + post-quantum) with a transcript-bound combiner (KitchenSink / DualPRF)
+ *   - The classical shared secret is COMPROMISED (leaked on the public channel c)
+ *   - The recipient verifies the signed manifest, unwraps the DEK, decrypts and checks the payload hash
+ *
+ * Agreement is deliberately non-injective: a recipient may verify the same package more than once.
+ * Repeated submission is stopped outside this model, by the package digest check (PACKAGE_REPLAY).
  *)
 
 type skey.
@@ -15,44 +18,72 @@ type key.
 
 fun pk(skey): pkey.
 fun encaps_ct(pkey, ss): ct.
+reduc forall k: skey, s: ss; decaps(k, encaps_ct(pk(k), s)) = s.
+(* The combiner hashes both secrets with the full transcript *)
 fun kdf_combine(ss, ss, ct, ct, pkey, pkey, bitstring, bitstring, bitstring): key.
+fun hash(bitstring): bitstring.
 fun senc(bitstring, key): bitstring.
 reduc forall m: bitstring, k: key; sdec(senc(m, k), k) = m.
+(* Payload AEAD: the manifest is the associated data *)
+fun aead(bitstring, key, bitstring): bitstring.
+reduc forall m: bitstring, k: key, ad: bitstring; aead_open(aead(m, k, ad), k, ad) = m.
+fun sign(bitstring, skey): bitstring.
+reduc forall m: bitstring, k: skey; checksign(sign(m, k), pk(k)) = m.
+fun key_as_data(key): bitstring [data].
 
 free c: channel.
-free secret_dek: bitstring [private].
-free doc_id: bitstring.
+free tag_manifest: bitstring.
 free sender_id: bitstring.
 free recipient_id: bitstring.
+free secret_dek: key [private].
+free secret_payload: bitstring [private].
 
-event SenderWrapped(bitstring, bitstring, bitstring, key).
-event RecipientUnwrapped(bitstring, bitstring, bitstring, key).
+(* doc_id, sender_id, recipient_id, KEK, payload *)
+event SenderSent(bitstring, bitstring, bitstring, key, bitstring).
+event RecipientAccepted(bitstring, bitstring, bitstring, key, bitstring).
 
-(* Secrecy of DEK even when classical shared secret ss_trad is revealed *)
+(* Secrecy of the DEK and the document although ss_trad is revealed *)
 query attacker(secret_dek).
+query attacker(secret_payload).
 
-(* Recipient agreement on doc_id, sender_id, recipient_id, and KEK *)
-query d: bitstring, s: bitstring, r: bitstring, k: key;
-  inj-event(RecipientUnwrapped(d, s, r, k)) ==> inj-event(SenderWrapped(d, s, r, k)).
+(* Whatever the recipient accepts, this sender sent: same document, parties, KEK and payload *)
+query d: bitstring, s: bitstring, r: bitstring, k: key, m: bitstring;
+  event(RecipientAccepted(d, s, r, k, m)) ==> event(SenderSent(d, s, r, k, m)).
 
-let Sender(pk_trad: pkey, pk_pq: pkey) =
+(* Sanity check: an honest run really reaches acceptance, so the proof above is not vacuous (expected: false) *)
+query d: bitstring, s: bitstring, r: bitstring, k: key, m: bitstring;
+  event(RecipientAccepted(d, s, r, k, m)).
+
+let Sender(sk_sig: skey, pk_trad: pkey, pk_pq: pkey) =
+  new doc_id: bitstring;
   new ss_trad: ss;
   new ss_pq: ss;
-  (* Simulate quantum break of classical component: leak ss_trad! *)
+  (* Simulate quantum break of the classical component: leak ss_trad *)
   out(c, ss_trad);
   let ct_trad = encaps_ct(pk_trad, ss_trad) in
   let ct_pq = encaps_ct(pk_pq, ss_pq) in
   let kek = kdf_combine(ss_trad, ss_pq, ct_trad, ct_pq, pk_trad, pk_pq, doc_id, sender_id, recipient_id) in
-  event SenderWrapped(doc_id, sender_id, recipient_id, kek);
-  out(c, (ct_trad, ct_pq, senc(secret_dek, kek))).
+  let manifest = (doc_id, sender_id, recipient_id, hash(secret_payload)) in
+  event SenderSent(doc_id, sender_id, recipient_id, kek, secret_payload);
+  out(c, (manifest, sign((tag_manifest, manifest), sk_sig), ct_trad, ct_pq,
+          senc(key_as_data(secret_dek), kek), aead(secret_payload, secret_dek, manifest))).
 
-let Recipient(sk_trad: skey, sk_pq: skey) =
-  in(c, (ct_trad: ct, ct_pq: ct, wdek: bitstring));
-  (* Correct recipient decapsulation abstracted via matching private keys *)
-  0.
+(* Recipient as in verify.py: origin signature (CHK-08), unwrap and decrypt (CHK-07), payload hash (CHK-10) *)
+let Recipient(pk_sig: pkey, sk_trad: skey, sk_pq: skey) =
+  in(c, (manifest: bitstring, sig: bitstring, ct_trad: ct, ct_pq: ct, wdek: bitstring, payload: bitstring));
+  let (=tag_manifest, =manifest) = checksign(sig, pk_sig) in
+  let (doc_id: bitstring, =sender_id, =recipient_id, payload_hash: bitstring) = manifest in
+  let ss_trad = decaps(sk_trad, ct_trad) in
+  let ss_pq = decaps(sk_pq, ct_pq) in
+  let kek = kdf_combine(ss_trad, ss_pq, ct_trad, ct_pq, pk(sk_trad), pk(sk_pq), doc_id, sender_id, recipient_id) in
+  let key_as_data(dek) = sdec(wdek, kek) in
+  let m = aead_open(payload, dek, manifest) in
+  if hash(m) = payload_hash then
+    event RecipientAccepted(doc_id, sender_id, recipient_id, kek, m).
 
 process
+  new sk_sig: skey;
   new sk_trad: skey;
   new sk_pq: skey;
-  out(c, (pk(sk_trad), pk(sk_pq)));
-  ( !Sender(pk(sk_trad), pk(sk_pq)) | !Recipient(sk_trad, sk_pq) )
+  out(c, (pk(sk_sig), pk(sk_trad), pk(sk_pq)));
+  ( !Sender(sk_sig, pk(sk_trad), pk(sk_pq)) | !Recipient(pk(sk_sig), sk_trad, sk_pq) )
