@@ -3,12 +3,12 @@
 QuillGate supports **zero-cost** external anti-equivocation witnessing and timestamp anchoring beyond the local `witness_sig` key:
 
 ## 1. Independent GitHub Actions Witness (\$0)
-An isolated orphan branch **`witness-log`** (`1ff14ae`) is already pushed to this repository with `.github/workflows/witness.yml`, `scripts/verify_checkpoint.py`, and `witness_log/`.
+An isolated orphan branch **`witness-log`** (`5c9d264`) is already pushed to this repository with `.github/workflows/witness.yml`, `scripts/witness_checkpoint.py`, and `witness_log/`.
 
 1. Add repository secret `QUILLGATE_CHECKPOINT_URL` pointing to your public `GET /api/v1/tlog/witness/checkpoint` endpoint.
 2. Trigger the workflow manually (**Actions → QuillGate External TLog Witness (R7) → Run workflow** on branch `witness-log`). Any rollback or same-size conflicting Merkle root aborts the job before committing.
 
-   **What each copy checks.** `scripts/witness_checkpoint.py` on `main` also fetches `GET /api/v1/tlog/consistency` and accepts a larger log only with a valid RFC 6962 proof that it extends the last head it recorded. The script on the `witness-log` branch is older and does not check this yet. No checkpoint has been recorded so far, because that needs a public QuillGate URL.
+   **What it checks.** `scripts/witness_checkpoint.py` (the same file on `main` and `witness-log`) fetches `GET /api/v1/tlog/consistency` and accepts a larger log only with a valid RFC 6962 proof that it extends the last head it recorded. No checkpoint has been recorded so far, because that needs a public QuillGate URL.
 3. For automatic 6-hour `schedule` cron runs (which GitHub executes only on a repository's default branch), push `witness-log` as the default branch of a separate public repository (e.g. `quillgate-witness-log`).
 
 ## 2. OpenTimestamps Bitcoin Anchoring (\$0)

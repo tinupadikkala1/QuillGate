@@ -68,7 +68,7 @@ This file tracks what has been completed (with commit hashes) and any optional f
 - [x] **Honest security demos** (`4a4b1ee`) — ProVerif model 01 has a real recipient and every base model proves it is not vacuous; `FZ-16` uses the real replay rule; the key-swap demo runs the real log check (`test_phase23_honest_results.py`).
 - [x] **Complete offline evidence** (`cc1dcfb`) — `OFF-04` ties the signing key to the named sender; bundles carry receipts (`receipts.py`, all profile signatures) and batch proofs; Padmé hides the size in the package header; witnesses require a consistency proof (`scripts/witness_checkpoint.py`, `test_phase24_evidence_gaps.py`).
 - [x] **Live numbers on screen** — The dashboard shows the last real fuzzer run, the header shows the active policy, and the Demo Center reads the real fuzzer result.
-- [ ] **External witness in use** — No checkpoint recorded yet (needs a public URL), and the `witness-log` branch still has the older script without the consistency check.
+- [ ] **External witness in use** — The `witness-log` branch now has the consistency check too (`5c9d264`). No checkpoint recorded yet, because that needs a public URL.
 
 ---
 
