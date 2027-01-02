@@ -121,15 +121,15 @@ export function DemoCenterPage() {
           valid?: boolean;
           tree_size?: number;
           leaf_count?: number;
-          witness_valid?: boolean;
+          witness_signature_valid?: boolean | null;
         }>('/tlog/verify');
         const ok = Boolean(data.ok ?? data.valid);
         const size = data.tree_size ?? data.leaf_count ?? 0;
-        const witnessOk = data.witness_valid;
+        const witnessOk = data.witness_signature_valid;
         setScenarioResult(id, {
           state: ok ? 'pass' : 'fail',
           durationMs: Math.round(performance.now() - t0),
-          summary: `Tree size ${size} · STH valid=${String(ok)}${witnessOk !== undefined ? ` · witness=${String(witnessOk)}` : ''}`,
+          summary: `Tree size ${size} · STH valid=${String(ok)}${witnessOk != null ? ` · witness=${String(witnessOk)}` : ''}`,
         });
       } else if (id === 'bundle_anchor') {
         const res = await fetch(`${API_BASE}/public/trust-anchor`);
@@ -165,23 +165,20 @@ export function DemoCenterPage() {
         });
       } else if (id === 'fuzz') {
         const data = await authFetch<{
-          matrix?: { summary?: { compliance_permille?: number; mutants_accepted?: number; passed?: number; total?: number } };
-          summary?: { compliance_permille?: number; mutants_accepted?: number; passed?: number; total?: number };
+          pass_cells: number;
+          total_cells: number;
+          mutants_total: number;
+          mutants_accepted: number;
         }>('/assurance/fuzz/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ seed: 42 }),
         });
-        const sum = data.matrix?.summary ?? data.summary ?? {};
-        const permille = sum.compliance_permille ?? 0;
-        const accepted = sum.mutants_accepted ?? 0;
-        const passed = sum.passed ?? 0;
-        const total = sum.total ?? 0;
-        const ok = accepted === 0 && (total === 0 || passed === total);
+        const ok = data.total_cells > 0 && data.pass_cells === data.total_cells;
         setScenarioResult(id, {
           state: ok ? 'pass' : 'fail',
           durationMs: Math.round(performance.now() - t0),
-          summary: `${passed}/${total} checks (${permille}/1000) · ${accepted} mutants accepted`,
+          summary: `${data.pass_cells}/${data.total_cells} checks passed · ${data.mutants_accepted} of ${data.mutants_total} altered packages accepted`,
         });
       }
     } catch (err) {

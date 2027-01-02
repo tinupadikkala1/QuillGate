@@ -23,6 +23,14 @@ interface HealthRes {
   time: string;
 }
 
+interface FuzzRun {
+  started_at: string;
+  status: string;
+  total_cells: number | null;
+  failures: number | null;
+  nonconforming: number | null;
+}
+
 interface DashboardSummary {
   cards: {
     inbox_new: number;
@@ -55,6 +63,12 @@ export function Dashboard() {
     queryKey: ['policy', 'profiles'],
     queryFn: () => apiFetch<ProfileItem[]>('/policy/profiles'),
   });
+
+  const fuzzRuns = useQuery({
+    queryKey: ['assurance', 'fuzz', 'runs'],
+    queryFn: () => apiFetch<{ items: FuzzRun[] }>('/assurance/fuzz/runs'),
+  });
+  const lastRun = fuzzRuns.data?.items.find((r) => r.status === 'COMPLETED');
 
   const summary = useQuery({
     queryKey: ['dashboard', 'summary'],
@@ -169,11 +183,26 @@ export function Dashboard() {
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between text-slate-500">
-            <span className="text-xs font-semibold uppercase tracking-wide">Crypto Core</span>
+            <span className="text-xs font-semibold uppercase tracking-wide">Last Fuzzer Run</span>
             <ShieldCheck className="h-4 w-4 text-emerald-600" />
           </div>
-          <div className="mt-2 text-2xl font-bold text-slate-900">159 / 159</div>
-          <p className="mt-1 text-xs text-slate-500">Reference, unit &amp; API tests passing</p>
+          {lastRun && lastRun.total_cells !== null ? (
+            <>
+              <div className="mt-2 text-2xl font-bold text-slate-900">
+                {lastRun.total_cells - (lastRun.failures ?? 0) - (lastRun.nonconforming ?? 0)} / {lastRun.total_cells}
+              </div>
+              <p className="mt-1 text-xs text-slate-500">
+                Attack checks passed on {lastRun.started_at.slice(0, 10)}
+              </p>
+            </>
+          ) : (
+            <>
+              <div className="mt-2 text-2xl font-bold text-slate-900">—</div>
+              <p className="mt-1 text-xs text-slate-500">
+                {fuzzRuns.isLoading ? 'Loading…' : fuzzRuns.isError ? 'Could not load runs' : 'No completed run yet'}
+              </p>
+            </>
+          )}
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Link, NavLink } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -28,6 +29,7 @@ import {
   PlayCircle,
   Users,
 } from 'lucide-react';
+import { apiFetch } from '../../api/client';
 import { useAuth } from '../../auth/AuthContext';
 import { useMyApprovals } from '../OfficerInbox';
 import { ChangePasswordPage } from '../../pages/ChangePasswordPage';
@@ -63,6 +65,24 @@ const MAIN_NAV: NavItem[] = [
   { to: '/verify', label: 'Offline Verifier', icon: FileCheck2, badge: 'E3' },
   { to: '/glossary', label: 'Crypto Glossary', icon: BookOpen },
 ];
+
+function PolicyBadge() {
+  const { data } = useQuery({
+    queryKey: ['policy', 'current'],
+    queryFn: () =>
+      apiFetch<{ version: number; default_profile_name: string; emergency_mode: boolean }>('/policy/current'),
+  });
+  if (!data) return null;
+  const tone = data.emergency_mode
+    ? 'border-rose-200 bg-rose-50 text-rose-700'
+    : 'border-indigo-200 bg-indigo-50 text-indigo-700';
+  return (
+    <span className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold sm:inline-flex ${tone}`}>
+      Policy v{data.version} · {data.default_profile_name}
+      {data.emergency_mode && ' · Emergency'}
+    </span>
+  );
+}
 
 export function AppShell({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
@@ -156,9 +176,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span className="text-sm font-semibold text-slate-800">
               Crypto-Agile Post-Quantum Document Exchange
             </span>
-            <span className="hidden items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700 sm:inline-flex">
-              Policy v1 · LATTICE
-            </span>
+            <PolicyBadge />
           </div>
           <div className="flex items-center gap-2.5">
             {user ? (

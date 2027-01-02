@@ -65,6 +65,11 @@ This file tracks what has been completed (with commit hashes) and any optional f
 - [x] **`A3` interactive `t-of-n` officer co-signing workflow** (`1dfdc09`) — Enforced active `approval_policies` in `prepare_document` (`status='AWAITING_APPROVAL'`), added `GET /api/v1/documents/{doc_id}/approvals` and `POST /api/v1/documents/{doc_id}/approvals/sign` requiring dedicated `officer_sig` keys (`advanced.py`), allowed `platform_admin` to target an institution when creating approval policies, embedded flat `cosignatures` entries in `pkg.header` during `send_document` (`document_service.py`), and verified live `2-of-3` `HYBRID` co-signing + duplicate rejection + `CHK-09` pass in `test_phase20_a3_cosign.py`.
 - [x] **`D1` one-click live Demo Center scenarios** (`371ce91`) — Wired `DemoCenterPage.tsx` to live backend endpoints (`/policy/current`, `/tlog/verify`, `/public/trust-anchor`, `/migrations`, `/batches`, `/disclosures`, `POST /security/run`, `POST /assurance/fuzz/run`) with per-card live runners, a **Run All 6 Live Checks** action, inline pass/fail summaries, and clean `tsc --noEmit && vite build`.
 
+- [x] **Honest security demos** (`4a4b1ee`) — ProVerif model 01 has a real recipient and every base model proves it is not vacuous; `FZ-16` uses the real replay rule; the key-swap demo runs the real log check (`test_phase23_honest_results.py`).
+- [x] **Complete offline evidence** (`cc1dcfb`) — `OFF-04` ties the signing key to the named sender; bundles carry receipts (`receipts.py`, all profile signatures) and batch proofs; Padmé hides the size in the package header; witnesses require a consistency proof (`scripts/witness_checkpoint.py`, `test_phase24_evidence_gaps.py`).
+- [x] **Live numbers on screen** — The dashboard shows the last real fuzzer run, the header shows the active policy, and the Demo Center reads the real fuzzer result.
+- [ ] **External witness in use** — No checkpoint recorded yet (needs a public URL), and the `witness-log` branch still has the older script without the consistency check.
+
 ---
 
 ## Remaining / Not Feasible for Academic Prototype
