@@ -1,10 +1,12 @@
-import { useState, type FormEvent } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useState, type FormEvent } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Upload, ShieldCheck, Send, CheckCircle2, FileText, AlertCircle } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { API_BASE, type ProfileItem } from '../api/client';
+import { ApprovalsPanel, useDocApprovals } from '../components/ApprovalsPanel';
 import { ProfileChip, StatusChip } from '../components/ui/Chip';
+import { DOC_TYPES } from '../lib/documentTypes';
 
 interface InstDirItem {
   id: string;
@@ -25,6 +27,7 @@ interface UploadedDoc {
 }
 
 interface PrepareRes {
+  approval_required: boolean;
   document: UploadedDoc & { status: string };
   manifest_hash_hex: string;
   size_preview: { package_bytes: number; overhead_bytes: number };
@@ -37,18 +40,10 @@ interface SendRes {
   timings_ms: Record<string, number>;
 }
 
-const DOC_TYPES = [
-  { value: 'circular', label: 'Circular' },
-  { value: 'financial_statement', label: 'Financial Statement' },
-  { value: 'medical_report', label: 'Medical Report' },
-  { value: 'degree_certificate', label: 'Degree Certificate' },
-  { value: 'transcript', label: 'Transcript' },
-  { value: 'other', label: 'Other' },
-];
-
 export function NewDocumentPage() {
   const { user, accessToken, authFetch } = useAuth();
   const navigate = useNavigate();
+  const qc = useQueryClient();
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [file, setFile] = useState<File | null>(null);
@@ -62,6 +57,31 @@ export function NewDocumentPage() {
   const [prepared, setPrepared] = useState<PrepareRes | null>(null);
   const [sent, setSent] = useState<SendRes | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  // ?resume=<id>: prepare an uploaded document again, e.g. after an officer rejected it
+  const [searchParams] = useSearchParams();
+  const resumeId = searchParams.get('resume');
+  const resumeQuery = useQuery({
+    queryKey: ['document', resumeId],
+    queryFn: () => authFetch<UploadedDoc & { draft_available: boolean }>(`/documents/${resumeId}`),
+    enabled: Boolean(user && resumeId),
+  });
+  useEffect(() => {
+    const doc = resumeQuery.data;
+    if (!doc || uploaded) return;
+    if (doc.draft_available) {
+      setUploaded(doc);
+      setStep(2);
+    } else {
+      setErr('The uploaded file is no longer available. Upload it again.');
+    }
+  }, [resumeQuery.data, uploaded]);
+
+  const needsApproval = Boolean(prepared?.approval_required);
+  const approvals = useDocApprovals(needsApproval ? prepared?.document.id : undefined).data;
+  // Prepared from this page, but since rejected or still short of signatures
+  const rejected = needsApproval && approvals?.status === 'UPLOADED';
+  const canSend = !needsApproval || approvals?.status === 'READY';
 
   const dirQuery = useQuery({
     queryKey: ['institutions', 'directory'],
@@ -112,6 +132,7 @@ export function NewDocumentPage() {
       }),
     onSuccess: (res) => {
       setPrepared(res);
+      void qc.invalidateQueries({ queryKey: ['doc-approvals', res.document.id] });
       setErr(null);
       setStep(3);
     },
@@ -398,7 +419,9 @@ export function NewDocumentPage() {
 
       {step === 3 && prepared && !sent && (
         <div className="space-y-5 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h2 className="text-base font-bold text-slate-900">Ready to Encrypt, Sign &amp; Send</h2>
+          <h2 className="text-base font-bold text-slate-900">
+            {canSend ? 'Ready to Encrypt, Sign & Send' : rejected ? 'Sent Back by an Officer' : 'Waiting for Officer Approval'}
+          </h2>
           <div className="grid gap-3 rounded-lg bg-slate-50 p-4 text-xs sm:grid-cols-2">
             <div>
               <span className="text-slate-500">Title:</span>{' '}
@@ -412,6 +435,21 @@ export function NewDocumentPage() {
               Manifest hash: {prepared.manifest_hash_hex.slice(0, 24)}…
             </div>
           </div>
+          {needsApproval && <ApprovalsPanel docId={prepared.document.id} />}
+          {rejected && (
+            <p className="text-sm text-slate-700">
+              Go back to prepare it again, or upload a corrected file as a new document.
+            </p>
+          )}
+          {!canSend && !rejected && (
+            <p className="text-sm text-slate-700">
+              You can leave this page. Once enough officers have signed, send it from here or from{' '}
+              <Link to={`/documents/${prepared.document.id}`} className="font-semibold text-indigo-700 hover:underline">
+                the document’s page
+              </Link>
+              .
+            </p>
+          )}
           <div className="flex justify-between">
             <button
               type="button"
@@ -422,7 +460,7 @@ export function NewDocumentPage() {
             </button>
             <button
               type="button"
-              disabled={sendMutation.isPending}
+              disabled={!canSend || sendMutation.isPending}
               onClick={() => sendMutation.mutate()}
               className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
             >

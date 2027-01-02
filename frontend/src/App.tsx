@@ -23,6 +23,7 @@ import { BenchmarksPage } from './pages/BenchmarksPage';
 import { SecurityTestsPage } from './pages/SecurityTestsPage';
 import { AdvancedStudioPage } from './pages/AdvancedStudioPage';
 import { DemoCenterPage } from './pages/DemoCenterPage';
+import { ApprovalsPage } from './pages/ApprovalsPage';
 import { GLOSSARY } from './lib/glossary';
 
 const queryClient = new QueryClient();
@@ -59,6 +60,7 @@ export function App() {
               <Route path="/inbox" element={<DocumentsPage box="inbox" />} />
               <Route path="/outbox" element={<DocumentsPage box="outbox" />} />
               <Route path="/documents/:id" element={<DocumentDetailPage />} />
+              <Route path="/advanced/approvals" element={<ApprovalsPage />} />
               <Route path="/keys" element={<KeysPage />} />
               <Route path="/audit" element={<AuditLogPage />} />
               <Route path="/advanced/audit-seals" element={<AuditSealsPage />} />

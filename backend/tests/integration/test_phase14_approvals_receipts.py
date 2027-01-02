@@ -52,7 +52,7 @@ async def test_phase14_approval_policies_and_receipts(tmp_path: Path) -> None:
                 json={
                     "document_type": "degree_certificate",
                     "threshold_t": 2,
-                    "allowed_roles": ["dean", "registrar", "controller"],
+                    "allowed_roles": ["Dean", "Registrar", "Controller"],
                 },
             )
             assert ap.status_code == 201, ap.text

@@ -26,8 +26,10 @@ import {
   Activity,
   Layers,
   PlayCircle,
+  Users,
 } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
+import { useMyApprovals } from '../OfficerInbox';
 import { ChangePasswordPage } from '../../pages/ChangePasswordPage';
 
 interface NavItem {
@@ -43,6 +45,7 @@ const MAIN_NAV: NavItem[] = [
   { to: '/documents/new', label: 'New Document', icon: FilePlus2, badge: 'C5' },
   { to: '/inbox', label: 'Inbox', icon: Inbox },
   { to: '/outbox', label: 'Outbox', icon: Send },
+  { to: '/advanced/approvals', label: 'Approvals', icon: Users, badge: 'A3' },
   { to: '/keys', label: 'Keys & Directory', icon: KeyRound, badge: 'C3' },
   { to: '/audit', label: 'Audit Log', icon: ScrollText, badge: 'C9' },
   { to: '/advanced/audit-seals', label: 'Audit Seals', icon: Lock, badge: 'A9' },
@@ -64,6 +67,7 @@ const MAIN_NAV: NavItem[] = [
 export function AppShell({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
   const { user, logout, pwdChangeRequired } = useAuth();
+  const waiting = useMyApprovals().data?.pending.length ?? 0;
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
@@ -119,7 +123,11 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <Icon className="h-4 w-4 shrink-0" />
                   {!collapsed && <span className="truncate">{item.label}</span>}
                 </span>
-                {!collapsed && item.badge && (
+                {!collapsed && item.to === '/advanced/approvals' && waiting > 0 ? (
+                  <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                    {waiting} waiting
+                  </span>
+                ) : !collapsed && item.badge && (
                   <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-200">
                     {item.badge}
                   </span>

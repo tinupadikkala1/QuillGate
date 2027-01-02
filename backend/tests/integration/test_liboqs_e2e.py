@@ -167,7 +167,7 @@ async def test_live_liboqs_pqc_full_lifecycle(tmp_path: Path) -> None:
             ap = await client.post(
                 "/api/v1/approvals/policies",
                 headers=ph,
-                json={"document_type": "degree_certificate", "threshold_t": 2, "allowed_roles": ["dean", "registrar"]},
+                json={"document_type": "degree_certificate", "threshold_t": 2, "allowed_roles": ["Dean", "Registrar"]},
             )
             assert ap.status_code == 201 and ap.json()["signature_algorithm"] == "ML-DSA-65" and ap.json()["signature_valid"] is True
 

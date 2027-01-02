@@ -140,9 +140,18 @@ class DisclosureIn(Base):
 
 class ApprovalPolicyIn(Base):
     document_type: str
-    threshold_t: int = Field(ge=1, le=5)
-    allowed_roles: list[str] = Field(min_length=1)
+    threshold_t: int = Field(ge=1, le=10)
+    allowed_roles: list[str] = Field(min_length=1, max_length=10)
     institution_id: str | None = None
+
+
+class ApprovalSignIn(Base):
+    manifest_hash_hex: str | None = None
+
+
+class ApprovalRejectIn(Base):
+    reason: str = Field(min_length=3, max_length=300)
+    manifest_hash_hex: str | None = None
 
 
 class AddendumIn(Base):
@@ -255,6 +264,35 @@ async def verify_document_seal_chain(
 
 
 # --- A3: Approval policies & receipts ---
+_APPROVAL_DOC_TYPES = frozenset(
+    {"degree_certificate", "transcript", "medical_report", "financial_statement", "circular", "other"}
+)
+
+
+async def _institution_officer_roles(db: Database, institution_id: str) -> list[str]:
+    row = await db.fetch_one("SELECT officer_roles_json FROM institutions WHERE id = ?", (institution_id,))
+    if row is None:
+        raise ApiError("NOT_FOUND", "Institution not found.")
+    roles: list[str] = json.loads(row["officer_roles_json"])
+    return roles
+
+
+async def _count_officers(db: Database, institution_id: str, role: str) -> int:
+    row = await db.fetch_one(
+        "SELECT COUNT(*) AS n FROM users WHERE institution_id = ? AND role = 'officer' AND officer_role = ? AND is_active = 1",
+        (institution_id, role),
+    )
+    return int((row or {})["n"])
+
+
+def _require_policy_manager(user: dict[str, Any]) -> None:
+    """An institution's own admin, or the platform admin acting for an institution."""
+    if user["role"] != "platform_admin" and "approval.policy_manage" not in user["permissions"]:
+        raise ApiError("FORBIDDEN", "Missing required permission: approval.policy_manage")
+    if user["institution_status"] != "approved":
+        raise ApiError("INSTITUTION_NOT_APPROVED", "Your institution must be approved first.")
+
+
 @router.get("/approvals/policies")
 async def list_approval_policies(
     user: dict[str, Any] = Depends(get_current_user),
@@ -307,23 +345,36 @@ async def list_approval_policies(
                 "signature_valid": sig_valid,
             }
         )
-    return {"items": items, "total": len(items)}
+    officer_roles = [
+        {"role": role, "officers": await _count_officers(db, user["institution_id"], role)}
+        for role in await _institution_officer_roles(db, user["institution_id"])
+    ]
+    return {"items": items, "total": len(items), "officer_roles": officer_roles}
 
 
 @router.post("/approvals/policies", status_code=201)
 async def create_approval_policy(
     body: ApprovalPolicyIn,
-    user: dict[str, Any] = Depends(require("key.admin")),
+    user: dict[str, Any] = Depends(get_current_user),
     db: Database = Depends(get_db),
     reg: AlgorithmRegistry = Depends(get_registry),
     vault: KeyVault = Depends(get_vault),
     audit: AuditService = Depends(get_audit),
 ) -> dict[str, Any]:
+    _require_policy_manager(user)
     target_inst_id = (
         body.institution_id
         if (body.institution_id and user["role"] == "platform_admin")
         else user["institution_id"]
     )
+    if body.document_type not in _APPROVAL_DOC_TYPES:
+        raise ApiError("VALIDATION_ERROR", f"Unknown document type: {body.document_type}.")
+    known_roles = await _institution_officer_roles(db, target_inst_id)
+    unknown = sorted(set(body.allowed_roles) - set(known_roles))
+    if unknown:
+        raise ApiError("VALIDATION_ERROR", f"Unknown officer role(s): {', '.join(unknown)}.")
+    if body.threshold_t > len(set(body.allowed_roles)):
+        raise ApiError("VALIDATION_ERROR", "A rule cannot need more signatures than it has roles.")
     prev = await db.fetch_one(
         "SELECT MAX(version) AS v FROM approval_policies WHERE institution_id = ? AND document_type = ?",
         (target_inst_id, body.document_type),
@@ -351,11 +402,19 @@ async def create_approval_policy(
         _ctx_approval_policy(target_inst_id, body.document_type, version),
         pol_doc,
     )
-    await db.execute(
-        "INSERT INTO approval_policies (id, institution_id, document_type, threshold_t, allowed_roles_json, "
-        "is_active, version, created_at, created_by_user_id, signature_b64u, signing_key_id) "
-        "VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
-        (pid, target_inst_id, body.document_type, body.threshold_t, roles_json, version, now, user["id"], sig_b64u, admin_row["id"]),
+    await db.batch(
+        [
+            Stmt(
+                "UPDATE approval_policies SET is_active = 0 WHERE institution_id = ? AND document_type = ?",
+                (target_inst_id, body.document_type),
+            ),
+            Stmt(
+                "INSERT INTO approval_policies (id, institution_id, document_type, threshold_t, allowed_roles_json, "
+                "is_active, version, created_at, created_by_user_id, signature_b64u, signing_key_id) "
+                "VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
+                (pid, target_inst_id, body.document_type, body.threshold_t, roles_json, version, now, user["id"], sig_b64u, admin_row["id"]),
+            ),
+        ]
     )
     await audit.append(
         "approval_policy.created",
@@ -385,6 +444,100 @@ async def create_approval_policy(
     }
 
 
+@router.put("/approvals/policies/{policy_id}/deactivate")
+async def deactivate_approval_policy(
+    policy_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+    db: Database = Depends(get_db),
+    audit: AuditService = Depends(get_audit),
+) -> dict[str, Any]:
+    """Stop requiring approval for a document type; documents already prepared keep their rule."""
+    _require_policy_manager(user)
+    row = await db.fetch_one(
+        "SELECT institution_id, document_type, version, is_active FROM approval_policies WHERE id = ?", (policy_id,)
+    )
+    if row is None or (user["role"] != "platform_admin" and row["institution_id"] != user["institution_id"]):
+        raise ApiError("NOT_FOUND", "Approval rule not found.")
+    if not row["is_active"]:
+        raise ApiError("INVALID_STATE", "This approval rule is already off.")
+    # Older versions too: rules created before replacement was handled may still be marked active
+    await db.execute(
+        "UPDATE approval_policies SET is_active = 0 WHERE institution_id = ? AND document_type = ?",
+        (row["institution_id"], row["document_type"]),
+    )
+    await audit.append(
+        "approval_policy.deactivated",
+        actor_user_id=user["id"],
+        actor_institution_id=user["institution_id"],
+        entity_type="approval_policy",
+        entity_id=policy_id,
+        payload={"document_type": row["document_type"], "version": int(row["version"])},
+    )
+    return {"id": policy_id, "document_type": row["document_type"], "version": int(row["version"]), "is_active": False}
+
+
+@router.get("/approvals/mine")
+async def list_my_approvals(
+    user: dict[str, Any] = Depends(require("approval.sign")),
+    db: Database = Depends(get_db),
+    vault: KeyVault = Depends(get_vault),
+) -> dict[str, Any]:
+    """Documents waiting for this officer, with exactly what they would sign, plus their past decisions."""
+    rows = await db.fetch_all(
+        "SELECT d.id, d.manifest_json, d.manifest_hash_hex, d.prepared_at, u.display_name AS sender_name "
+        "FROM documents d JOIN users u ON u.id = d.sender_user_id "
+        "WHERE d.sender_institution_id = ? AND d.status = 'AWAITING_APPROVAL' "
+        "AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.document_id = d.id AND a.officer_user_id = ?) "
+        "ORDER BY d.prepared_at ASC",
+        (user["institution_id"], user["id"]),
+    )
+    inst_names = {r["id"]: r["name"] for r in await db.fetch_all("SELECT id, name FROM institutions")}
+    key_rows = await db.fetch_all(
+        "SELECT id, algorithm FROM keys WHERE institution_id = ? AND purpose = 'officer_sig' "
+        "AND owner_user_id = ? AND status = 'active' ORDER BY created_at ASC",
+        (user["institution_id"], user["id"]),
+    )
+    my_keys = {k["algorithm"]: k["id"] for k in key_rows}  # newest per algorithm, as used when signing
+    unlocked = vault.unlocked_key_ids(user["id"])
+    pending: list[dict[str, Any]] = []
+    for r in rows:
+        m = json.loads(r["manifest_json"])
+        approval = m["approval"]
+        if user["officer_role"] not in approval["allowed_roles"]:
+            continue
+        signed = await db.fetch_all(
+            "SELECT DISTINCT officer_role FROM approvals WHERE document_id = ? AND status = 'SIGNED'", (r["id"],)
+        )
+        pending.append(
+            {
+                "document_id": r["id"],
+                "title": m["title"],
+                "document_type": m["document_type"],
+                "filename": m["filename"],
+                "size_bytes": m["size_bytes"],
+                "sha256_hex": m["sha256_hex"],
+                "sender_name": r["sender_name"],
+                "recipients": [inst_names.get(x["institution_id"], x["institution_id"]) for x in m["recipients"]],
+                "profile_name": m["profile"]["name"],
+                "prepared_at": r["prepared_at"],
+                "manifest_hash_hex": r["manifest_hash_hex"],
+                "approval": approval,
+                "signed_roles": sorted(x["officer_role"] for x in signed),
+                "my_keys": [
+                    {"algorithm": alg, "key_id": my_keys.get(alg), "unlocked": my_keys.get(alg) in unlocked}
+                    for alg in get_profile(int(m["profile"]["id"])).sig
+                ],
+            }
+        )
+    history = await db.fetch_all(
+        "SELECT a.document_id, d.title, a.status, a.reject_reason, a.decided_at, d.status AS document_status "
+        "FROM approvals a JOIN documents d ON d.id = a.document_id "
+        "WHERE a.officer_user_id = ? ORDER BY a.decided_at DESC LIMIT 50",
+        (user["id"],),
+    )
+    return {"pending": pending, "history": history}
+
+
 @router.get("/documents/{doc_id}/approvals")
 async def get_document_approvals(
     doc_id: str,
@@ -397,10 +550,13 @@ async def get_document_approvals(
     manifest = json.loads(doc["manifest_json"]) if doc["manifest_json"] else {}
     approval = manifest.get("approval")
     rows = await db.fetch_all(
-        "SELECT id, approval_policy_id, officer_user_id, officer_role, status, reject_reason, requested_at, decided_at "
-        "FROM approvals WHERE document_id = ? ORDER BY requested_at ASC",
+        "SELECT a.id, a.approval_policy_id, a.officer_user_id, a.officer_role, a.status, a.reject_reason, "
+        "a.requested_at, a.decided_at, u.display_name AS officer_name "
+        "FROM approvals a JOIN users u ON u.id = a.officer_user_id WHERE a.document_id = ? ORDER BY a.requested_at ASC",
         (doc_id,),
     )
+    if user["role"] != "platform_admin" and doc["sender_institution_id"] != user["institution_id"]:
+        rows = [{**r, "officer_name": None, "reject_reason": None} for r in rows]
     if approval is None:
         return {"document_id": doc_id, "status": doc["status"], "approval": None, "items": rows, "threshold": None}
     verified = [
@@ -423,10 +579,78 @@ async def get_document_approvals(
     }
 
 
+def _assert_same_manifest(doc: dict[str, Any], reviewed_hash_hex: str | None) -> None:
+    """An officer's decision only counts for the exact version they reviewed."""
+    if reviewed_hash_hex is not None and reviewed_hash_hex != doc["manifest_hash_hex"]:
+        raise ApiError("MANIFEST_STALE", "This document was prepared again after you opened it. Review it again.")
+
+
+@router.post("/documents/{doc_id}/approvals/reject", status_code=201)
+async def reject_document_approval(
+    doc_id: str,
+    body: ApprovalRejectIn,
+    user: dict[str, Any] = Depends(require("approval.sign")),
+    db: Database = Depends(get_db),
+    audit: AuditService = Depends(get_audit),
+) -> dict[str, Any]:
+    """Send the document back to its sender; signatures collected so far are discarded."""
+    doc = await _assert_doc_access(db, doc_id, user, sender_only=True)
+    if doc["status"] != "AWAITING_APPROVAL" or not doc["manifest_json"]:
+        raise ApiError("INVALID_STATE", f"Document is not awaiting approval (status={doc['status']}).")
+    _assert_same_manifest(doc, body.manifest_hash_hex)
+    approval = json.loads(doc["manifest_json"])["approval"]
+    officer_role = user.get("officer_role")
+    if officer_role not in approval["allowed_roles"]:
+        raise ApiError("FORBIDDEN", f"Your officer role '{officer_role}' is not authorized to decide on this document.")
+    if await db.fetch_one("SELECT 1 AS ok FROM approvals WHERE document_id = ? AND officer_user_id = ?", (doc_id, user["id"])):
+        raise ApiError("CONFLICT", "You have already decided on this document.")
+
+    now = utc_now_iso()
+    aid = new_id()
+    reason = body.reason.strip()
+    await db.batch(
+        [
+            Stmt("DELETE FROM approvals WHERE document_id = ?", (doc_id,)),
+            Stmt("DELETE FROM document_signatures WHERE document_id = ? AND kind = 'cosign'", (doc_id,)),
+            Stmt(
+                "INSERT INTO approvals (id, document_id, approval_policy_id, officer_user_id, officer_role, status, "
+                "reject_reason, requested_at, requested_by_user_id, decided_at) VALUES (?, ?, ?, ?, ?, 'REJECTED', ?, ?, ?, ?)",
+                (aid, doc_id, approval["policy_id"], user["id"], officer_role, reason, now, user["id"], now),
+            ),
+            Stmt(
+                "UPDATE documents SET status = 'UPLOADED', manifest_json = NULL, manifest_hash_hex = NULL, prepared_at = NULL "
+                "WHERE id = ?",
+                (doc_id,),
+            ),
+            Stmt(
+                "INSERT INTO alerts (id, institution_id, severity, kind, message, detail_json, created_at) "
+                "VALUES (?, ?, 'warning', 'APPROVAL_REJECTED', ?, ?, ?)",
+                (
+                    new_id(),
+                    doc["sender_institution_id"],
+                    f"{officer_role} rejected '{doc['title']}': {reason}",
+                    json.dumps({"document_id": doc_id}),
+                    now,
+                ),
+            ),
+        ]
+    )
+    await audit.append(
+        "approval.rejected",
+        actor_user_id=user["id"],
+        actor_institution_id=user["institution_id"],
+        entity_type="document",
+        entity_id=doc_id,
+        payload={"approval_id": aid, "officer_role": officer_role, "reason": reason},
+    )
+    return {"approval_id": aid, "document_id": doc_id, "officer_role": officer_role, "status": "UPLOADED"}
+
+
 @router.post("/documents/{doc_id}/approvals/sign", status_code=201)
 async def sign_document_approval(
     doc_id: str,
-    user: dict[str, Any] = Depends(get_current_user),
+    body: ApprovalSignIn | None = None,
+    user: dict[str, Any] = Depends(require("approval.sign")),
     db: Database = Depends(get_db),
     reg: AlgorithmRegistry = Depends(get_registry),
     vault: KeyVault = Depends(get_vault),
@@ -438,6 +662,7 @@ async def sign_document_approval(
     doc = await _assert_doc_access(db, doc_id, user, sender_only=True)
     if doc["status"] != "AWAITING_APPROVAL" or not doc["manifest_json"]:
         raise ApiError("INVALID_STATE", f"Document is not awaiting approval (status={doc['status']}).")
+    _assert_same_manifest(doc, body.manifest_hash_hex if body else None)
     manifest = json.loads(doc["manifest_json"])
     approval = manifest.get("approval")
     if not approval:

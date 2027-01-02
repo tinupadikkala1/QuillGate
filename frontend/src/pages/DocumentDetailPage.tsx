@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useParams } from 'react-router-dom';
-import { CheckCircle2, XCircle, ShieldCheck, Download, Ban } from 'lucide-react';
+import { Link, useParams } from 'react-router-dom';
+import { CheckCircle2, XCircle, ShieldCheck, Download, Ban, Send, RotateCcw } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { API_BASE } from '../api/client';
 import { ProfileChip, StatusChip } from '../components/ui/Chip';
+import { ApprovalsPanel, useDocApprovals } from '../components/ApprovalsPanel';
 import { DocumentExtrasPanel } from '../components/DocumentExtrasPanel';
 
 interface CheckItem {
@@ -25,6 +26,7 @@ interface DocDetail {
   sender: { id: string; name: string };
   profile: { id: number; name: string } | null;
   sent_at: string | null;
+  draft_available: boolean;
   my_role: 'sender' | 'recipient' | 'observer';
   recipients: Array<{ institution: { id: string; name: string }; status: string }>;
 }
@@ -38,7 +40,7 @@ interface VerifyRes {
 
 export function DocumentDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const { user, accessToken, authFetch } = useAuth();
+  const { user, accessToken, authFetch, hasPermission } = useAuth();
   const qc = useQueryClient();
   const [err, setErr] = useState<string | null>(null);
   const [verifyRes, setVerifyRes] = useState<VerifyRes | null>(null);
@@ -75,6 +77,27 @@ export function DocumentDetailPage() {
       }
     },
   });
+
+  const sendMutation = useMutation({
+    mutationFn: () => authFetch(`/documents/${id}/send`, { method: 'POST' }),
+    onSuccess: () => {
+      setErr(null);
+      void qc.invalidateQueries({ queryKey: ['document', id] });
+      void qc.invalidateQueries({ queryKey: ['doc-approvals', id] });
+    },
+    onError: (e: Error & { code?: string }) =>
+      setErr(
+        e.code === 'KEY_LOCKED'
+          ? 'Your signing key is locked. Unlock it in Keys & Directory, then send again.'
+          : e.message,
+      ),
+  });
+
+  // The last officer's decision changes the document's status, so reload it when that happens
+  const approvalStatus = useDocApprovals(id).data?.status;
+  useEffect(() => {
+    if (approvalStatus) void qc.invalidateQueries({ queryKey: ['document', id] });
+  }, [approvalStatus, id, qc]);
 
   const revokeMutation = useMutation({
     mutationFn: () =>
@@ -132,6 +155,7 @@ export function DocumentDetailPage() {
   const doc = docQuery.data;
   if (!doc) return <div className="p-6 text-sm text-slate-500">Loading document…</div>;
 
+  const canSendDocs = doc.my_role === 'sender' && hasPermission('doc.send');
   const myRec = doc.recipients.find((r) => r.institution.id === user?.institution.id);
 
   return (
@@ -152,6 +176,24 @@ export function DocumentDetailPage() {
         </div>
 
         <div className="flex flex-wrap gap-2">
+          {canSendDocs && doc.status === 'READY' && (
+            <button
+              type="button"
+              disabled={sendMutation.isPending}
+              onClick={() => sendMutation.mutate()}
+              className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              <Send className="h-4 w-4" /> {sendMutation.isPending ? 'Sending…' : 'Send Securely'}
+            </button>
+          )}
+          {canSendDocs && doc.draft_available && ['UPLOADED', 'AWAITING_APPROVAL', 'READY'].includes(doc.status) && (
+            <Link
+              to={`/documents/new?resume=${doc.id}`}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50"
+            >
+              <RotateCcw className="h-4 w-4" /> {doc.status === 'UPLOADED' ? 'Prepare to Send' : 'Prepare Again'}
+            </Link>
+          )}
           {(doc.status === 'SENT' || doc.status === 'REVOKED') && (
             <button
               type="button"
@@ -192,7 +234,7 @@ export function DocumentDetailPage() {
               <Download className="h-4 w-4" /> Download Plaintext
             </button>
           )}
-          {(doc.my_role === 'sender' || user?.role === 'platform_admin') && doc.status !== 'REVOKED' && (
+          {(doc.my_role === 'sender' || user?.role === 'platform_admin') && hasPermission('doc.revoke') && doc.status !== 'REVOKED' && (
             <button
               type="button"
               onClick={() => setShowRevoke(true)}
@@ -246,6 +288,8 @@ export function DocumentDetailPage() {
           </div>
         </div>
       )}
+
+      <ApprovalsPanel docId={doc.id} />
 
       <DocumentExtrasPanel docId={doc.id} myRole={doc.my_role} />
 
