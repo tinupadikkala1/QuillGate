@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import { Cloud, EyeOff, FileStack, Layers, Lock, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { apiFetch } from '../api/client';
@@ -61,7 +62,6 @@ interface CloudStatus {
   configured: boolean;
   storage_backend: string;
   db_backend: string;
-  cloud_worker_url: string | null;
   mode: string;
 }
 
@@ -603,8 +603,8 @@ export function AdvancedStudioPage() {
               <span className="font-mono font-semibold">{cloudQ.data?.storage_backend ?? '—'}</span>
             </p>
             <p className="text-[11px] text-slate-500">
-              Configure <span className="font-mono">CLOUD_WORKER_URL</span> in <span className="font-mono">.env</span>{' '}
-              to switch from local SQLite/storage to Cloudflare Workers + D1.
+              Platform administrators can test the connection and check the records on the{' '}
+              <Link to="/admin/cloud" className="font-semibold text-indigo-700 hover:underline">Cloud Status</Link> page.
             </p>
           </div>
 

@@ -46,3 +46,5 @@ def configure_logging(level: str = "INFO") -> None:
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter())
     root.handlers = [handler]
+    # One line per cloud request would bury everything else
+    logging.getLogger("httpx").setLevel(logging.WARNING)

@@ -1,4 +1,5 @@
 """backend/app/config.py - pydantic-settings configuration with section 3.1 validation."""
+import re
 from pathlib import Path
 from typing import Literal
 
@@ -87,6 +88,10 @@ class Settings(BaseSettings):
     cloud_request_timeout_seconds: int = 15
     cloud_max_retries: int = 3
 
+    @property
+    def uses_cloud(self) -> bool:
+        return self.db_backend == "d1" or self.storage_backend == "r2"
+
     def allowed_ext_list(self) -> list[str]:
         return [e.strip().lower() for e in self.allowed_extensions.split(",") if e.strip()]
 
@@ -106,12 +111,16 @@ class Settings(BaseSettings):
             or self.secret_key == "change-me-with-64-random-hex-chars"
         ):
             raise ValueError("SECRET_KEY must be >= 32 bytes and not the example default")
-        if (self.db_backend == "d1" or self.storage_backend == "r2") and (
-            not self.cloud_worker_url or not self.cloud_worker_token
-        ):
-            raise ValueError(
-                "CLOUD_WORKER_URL and CLOUD_WORKER_TOKEN are required for cloud backends"
-            )
+        if self.uses_cloud:
+            if not self.cloud_worker_url or not self.cloud_worker_token:
+                raise ValueError(
+                    "CLOUD_WORKER_URL and CLOUD_WORKER_TOKEN are required for cloud backends"
+                )
+            # The token opens the whole database, so it may only travel encrypted or stay on this computer
+            if not re.match(r"https://|http://(localhost|127\.0\.0\.1)(:|/|$)", self.cloud_worker_url.strip()):
+                raise ValueError("CLOUD_WORKER_URL must start with https://")
+            if len(self.cloud_worker_token.strip()) < 32:
+                raise ValueError("CLOUD_WORKER_TOKEN must be at least 32 characters")
         if not (1 <= self.max_upload_bytes <= 104_857_600):
             raise ValueError("MAX_UPLOAD_BYTES must be between 1 and 104857600")
         if self.storage_backend == "r2" and self.max_upload_bytes > 26_214_400:

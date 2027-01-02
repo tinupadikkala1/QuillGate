@@ -18,17 +18,19 @@ from pqdx_core.scoring import (
     static_size_bytes,
 )
 
+from .cloud.client import CloudClient
+from .cloud.factory import open_backends
 from .config import Settings
 from .core.clock import utc_now_iso
 from .core.errors import ApiError, api_error_handler
 from .core.ids import new_id
 from .core.logging import configure_logging
 from .core.ratelimit import SlidingWindowLimiter
+from .db.base import Database
 from .db.migrator import run_migrations
-from .db.sqlite import SqliteDatabase
+from .services.cloud_service import report_outage
 from .services.audit_service import AuditService
 from .services.key_vault import KeyVault
-from .storage.local import LocalStorage
 
 APP_VERSION = "1.1.0"
 
@@ -46,10 +48,9 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
             d.mkdir(parents=True, exist_ok=True)
 
         registry = build_registry(require_liboqs=use_liboqs, verify_baselines=use_liboqs)
-        db = SqliteDatabase(cfg.sqlite_path)
-        await db.connect()
+        backends = await open_backends(cfg)
+        db, storage = backends.db, backends.storage
         await run_migrations(db)
-        storage = LocalStorage(cfg.local_storage_dir)
         vault = KeyVault(cfg.keystore_dir, ttl_seconds=cfg.key_unlock_ttl_seconds)
         audit = AuditService(db)
         limiter = SlidingWindowLimiter()
@@ -57,6 +58,7 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
         app.state.settings = cfg
         app.state.registry = registry
         app.state.db = db
+        app.state.cloud = backends.cloud
         app.state.storage = storage
         app.state.vault = vault
         app.state.audit = audit
@@ -105,10 +107,11 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
                     await maint_task
                 except asyncio.CancelledError:
                     pass
-            await db.close()
+            await backends.close()
 
     from .routers import audit as audit_router
     from .routers import auth as auth_router
+    from .routers import cloud as cloud_router
     from .routers import dashboard as dashboard_router
     from .routers import documents as documents_router
     from .routers import institutions as institutions_router
@@ -148,6 +151,7 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
     app.include_router(recovery_router.router)
     app.include_router(risk_ext_router.router)
     app.include_router(fuzz_router.router)
+    app.include_router(cloud_router.router)
 
     app.add_middleware(
         CORSMiddleware,
@@ -159,11 +163,18 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
         max_age=600,
     )
 
+    background: set[asyncio.Task[None]] = set()
+
     @app.middleware("http")
     async def security_headers_middleware(request: Request, call_next: Any) -> Response:
         req_id = request.headers.get("X-Request-Id") or new_id()
         request.state.request_id = req_id
         response: Response = await call_next(request)
+        cloud: CloudClient | None = getattr(request.app.state, "cloud", None)
+        if cloud is not None and cloud.take_outage_report():
+            task = asyncio.create_task(report_outage(cloud, request.app.state.db, request.app.state.audit))
+            background.add(task)
+            task.add_done_callback(background.discard)
         response.headers["X-Request-Id"] = req_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -175,7 +186,7 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
     # --- Public endpoints (section 6.3.11) ---
     @app.get("/api/v1/public/health")
     async def public_health(request: Request) -> JSONResponse:
-        db: SqliteDatabase = request.app.state.db
+        db: Database = request.app.state.db
         try:
             await db.fetch_one("SELECT 1 AS ok")
         except Exception:

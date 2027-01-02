@@ -2507,13 +2507,3 @@ async def add_recipients_post_send(
 
 
 # --- E5: Cloud Worker proxy status ---
-@router.get("/cloud/status")
-async def cloud_worker_status(cfg: Settings = Depends(get_settings)) -> dict[str, Any]:
-    configured = bool(cfg.cloud_worker_url.strip())
-    return {
-        "configured": configured,
-        "storage_backend": cfg.storage_backend,
-        "db_backend": cfg.db_backend,
-        "cloud_worker_url": cfg.cloud_worker_url if configured else None,
-        "mode": "cloud" if configured else "local-only",
-    }

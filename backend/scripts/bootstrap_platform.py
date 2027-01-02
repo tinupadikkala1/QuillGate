@@ -8,12 +8,12 @@ from pqdx_core.profiles import PROFILES, is_profile_enabled
 from pqdx_core.risk import DEFAULT_MODEL
 from pqdx_core.signing import ctx_policy, ctx_risk_model, sign_single
 
+from app.cloud.factory import open_backends
 from app.config import Settings
 from app.core.clock import utc_now_iso
 from app.core.ids import new_id
 from app.core.security import make_password_hasher
 from app.db.migrator import run_migrations
-from app.db.sqlite import SqliteDatabase
 from app.services.audit_service import AuditService
 from app.services.key_service import PLATFORM_INST_ID, KeyService
 from app.services.key_vault import KeyVault
@@ -30,8 +30,8 @@ async def bootstrap(cfg: Settings | None = None, *, require_liboqs: bool = True)
         d.mkdir(parents=True, exist_ok=True)
 
     registry = build_registry(require_liboqs=require_liboqs, verify_baselines=require_liboqs)
-    db = SqliteDatabase(settings.sqlite_path)
-    await db.connect()
+    backends = await open_backends(settings)
+    db = backends.db
     try:
         await run_migrations(db)
         audit = AuditService(db)
@@ -191,7 +191,7 @@ async def bootstrap(cfg: Settings | None = None, *, require_liboqs: bool = True)
         )
         print("Bootstrap complete.")
     finally:
-        await db.close()
+        await backends.close()
 
 
 if __name__ == "__main__":

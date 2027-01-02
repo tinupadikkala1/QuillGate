@@ -4,6 +4,7 @@ import json
 import os
 import re
 import time
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -19,8 +20,9 @@ from pqdx_core.policy_rules import Policy, policy_in_force, profile_allowed
 from pqdx_core.profiles import get_profile, is_profile_enabled
 from pqdx_core.risk import DEFAULT_MODEL, assess, check_choice
 from pqdx_core.signing import ctx_manifest, sign_components
-from pqdx_core.verify import VerifyContext, format_summary_sentence, verify_package
+from pqdx_core.verify import VerifyContext, VerifyReport, format_summary_sentence, verify_package
 
+from ..cloud.client import CloudUnavailable
 from ..config import Settings
 from ..core.clock import parse_iso, utc_now, utc_now_iso
 from ..core.errors import ApiError, KeyLockedError
@@ -745,6 +747,9 @@ class DocumentService:
                         *alert_stmts,
                     ]
                 )
+            except CloudUnavailable:
+                # The record may have been saved, so the package must stay
+                raise
             except Exception as exc:
                 await self.storage.delete(obj_key)
                 if is_replay_error(exc):
@@ -1052,7 +1057,10 @@ class DocumentService:
             if (wrap is not None and wrap.get("payload_sha256_hex"))
             else doc["payload_sha256_hex"]
         )
-        pkg_bytes = await self.storage.get(pkg_key)
+        try:
+            pkg_bytes: bytes | None = await self.storage.get(pkg_key)
+        except FileNotFoundError:
+            pkg_bytes = None
         add_rows = await self.db.fetch_all(
             "SELECT addendum_json, signatures_json FROM recipient_addenda WHERE document_id = ? ORDER BY created_at ASC",
             (doc["id"],),
@@ -1062,7 +1070,7 @@ class DocumentService:
             for ar in add_rows
         ]
         vctx = VerifyContext(
-            package_bytes=pkg_bytes,
+            package_bytes=pkg_bytes or b"",
             stored_manifest_json=doc["manifest_json"],
             stored_payload_sha256_hex=expected_payload_sha,
             verifying_institution_id=user["institution_id"],
@@ -1083,6 +1091,21 @@ class DocumentService:
         )
         return vctx, {"sender_name": sender_inst["name"] if sender_inst else "Sender"}
 
+    async def _report_missing_package(self, doc: dict[str, Any], report: VerifyReport) -> None:
+        """Say plainly that the stored package is gone, and alert the sender's institution."""
+        report.checks[0] = replace(report.checks[0], detail="The package is missing from storage.")
+        await self.db.execute(
+            "INSERT INTO alerts (id, institution_id, severity, kind, message, detail_json, created_at) "
+            "VALUES (?, ?, 'critical', 'PACKAGE_MISSING', ?, ?, ?)",
+            (
+                new_id(),
+                doc["sender_institution_id"],
+                f"The stored package of '{doc['title']}' is missing.",
+                json.dumps({"document_id": doc["id"]}),
+                utc_now_iso(),
+            ),
+        )
+
     async def verify_document(self, doc_id: str, user: dict[str, Any]) -> dict[str, Any]:
         doc = await self.db.fetch_one("SELECT * FROM documents WHERE id = ?", (doc_id,))
         if doc is None or doc["status"] not in ("SENT", "REVOKED"):
@@ -1100,6 +1123,8 @@ class DocumentService:
         t0 = time.perf_counter()
         report = await asyncio.to_thread(verify_package, self.registry, vctx)
         dur = (time.perf_counter() - t0) * 1000
+        if not vctx.package_bytes:
+            await self._report_missing_package(doc, report)
         profile = get_profile(int(doc["profile_id"]))
         summary = format_summary_sentence(
             report.overall,
@@ -1198,6 +1223,8 @@ class DocumentService:
             raise ApiError("VERIFICATION_REQUIRED", "Verify the document before downloading plaintext.")
 
         vctx, _ = await self._build_verify_context(doc, user)
+        if not vctx.package_bytes:
+            raise ApiError("PACKAGE_INVALID", "The package is missing from storage.")
         pkg = parse_package(vctx.package_bytes)
         manifest = pkg.header["manifest"]
         wrap = vctx.current_wrap

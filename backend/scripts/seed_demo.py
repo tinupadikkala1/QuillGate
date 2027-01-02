@@ -3,11 +3,11 @@ import asyncio
 
 from pqdx_core.algorithms import build_registry
 
+from app.cloud.factory import open_backends
 from app.config import Settings
 from app.core.clock import utc_now_iso
 from app.core.ids import new_id
 from app.core.security import make_password_hasher
-from app.db.sqlite import SqliteDatabase
 from app.services.audit_service import AuditService
 from app.services.key_service import PLATFORM_INST_ID, KeyService
 from app.services.key_vault import KeyVault
@@ -59,8 +59,8 @@ async def seed(cfg: Settings | None = None, *, require_liboqs: bool = True) -> N
         raise RuntimeError("DEMO_MODE must be true to run seed_demo.py")
 
     registry = build_registry(require_liboqs=require_liboqs, verify_baselines=require_liboqs)
-    db = SqliteDatabase(settings.sqlite_path)
-    await db.connect()
+    backends = await open_backends(settings)
+    db = backends.db
     try:
         audit = AuditService(db)
         vault = KeyVault(settings.keystore_dir, ttl_seconds=settings.key_unlock_ttl_seconds)
@@ -181,7 +181,7 @@ async def seed(cfg: Settings | None = None, *, require_liboqs: bool = True) -> N
         await audit.append("demo.seeded", actor_institution_id=PLATFORM_INST_ID, entity_type="demo")
         print("Demo seed complete.")
     finally:
-        await db.close()
+        await backends.close()
 
 
 if __name__ == "__main__":

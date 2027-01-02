@@ -14,6 +14,7 @@ import { RiskLab } from './pages/RiskLab';
 import { AssuranceLab } from './pages/AssuranceLab';
 import { AuditLogPage } from './pages/AuditLogPage';
 import { AuditSealsPage } from './pages/AuditSealsPage';
+import { CloudStatusPage } from './pages/CloudStatusPage';
 import { SystemInfoPage } from './pages/SystemInfoPage';
 import { OfflineVerifierPage } from './pages/OfflineVerifierPage';
 import { PolicyCenterPage } from './pages/PolicyCenterPage';
@@ -67,6 +68,7 @@ export function App() {
               <Route path="/advanced/transparency" element={<TransparencyLogPage />} />
               <Route path="/admin/policy" element={<PolicyCenterPage />} />
               <Route path="/admin/institutions" element={<InstitutionsPage />} />
+              <Route path="/admin/cloud" element={<CloudStatusPage />} />
               <Route path="/admin/system" element={<SystemInfoPage />} />
               <Route path="/advanced/benchmarks" element={<BenchmarksPage />} />
               <Route path="/advanced/security-tests" element={<SecurityTestsPage />} />

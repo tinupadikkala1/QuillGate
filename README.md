@@ -28,6 +28,7 @@ Crypto-agile, post-quantum secure document exchange and verification platform fo
 | Risk & Mosca Lab ($X + Y > Z$) | `/advanced/risk` | `A10` |
 | Assurance Lab (Deployment Index + 22-operator catalogue) | `/advanced/assurance` | `A11` |
 | Offline Evidence Bundle Verifier (`OFF-01`…`OFF-12`) | `/verify` | `E3` |
+| Cloud Status (D1 / R2 connection, integrity check) | `/admin/cloud` | `E5` |
 | Cryptography Glossary | `/glossary` | — |
 
 ---
@@ -65,14 +66,14 @@ npm --prefix frontend run dev
 .venv/bin/pqdx-verify verify bundle.json --trust-anchor trust-anchor.json --file original.pdf
 ```
 
-### Optional Cloudflare Worker Scaffold (`E5`)
-See [`cloud/worker/README.md`](cloud/worker/README.md) for D1 + R2 setup with `wrangler`.
+### Cloud database on Cloudflare D1 and R2 (`E5`)
+Run `make cloud-setup` once, then `make cloud`. [`cloud/worker/README.md`](cloud/worker/README.md) explains each step.
 
 ---
 
 ## Verification
 
-- **Backend tests** (`166 passed`):
+- **Backend tests** (`214 passed`):
   ```bash
   .venv/bin/pytest backend/tests -q
   ```

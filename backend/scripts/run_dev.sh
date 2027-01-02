@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Start QuillGate for a demo: `make dev`, then open http://localhost:5173. Ctrl+C stops it.
 # Everything it stores lives in data/demo; delete that folder to start fresh.
+# `make cloud` runs the same app on Cloudflare D1 and R2; its private keys stay in data/cloud.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-D="${QUILLGATE_DATA:-$PWD/data/demo}"
+MODE="${1:-demo}"
+D="${QUILLGATE_DATA:-$PWD/data/$MODE}"
 PY="$PWD/.venv/bin/python"
 
 [ -x "$PY" ] && [ -d frontend/node_modules ] || { echo "Run 'make setup' first."; exit 1; }
@@ -12,6 +14,13 @@ for port in 8000 5173; do
     echo "Port $port is already in use. Is QuillGate already running?"; exit 1
   fi
 done
+
+if [ "$MODE" = cloud ]; then
+  [ -s "$D/cloud.env" ] || { echo "The cloud database is not set up yet. Run 'make cloud-setup' first."; exit 1; }
+  set -a; . "$D/cloud.env"; set +a
+else
+  export DB_BACKEND=sqlite STORAGE_BACKEND=local
+fi
 
 umask 077
 mkdir -p "$D"
@@ -26,6 +35,7 @@ export DEMO_MODE=true SQLITE_PATH="$D/pqdx.sqlite3" KEYSTORE_DIR="$D/keystore" \
 
 if [ ! -f "$D/ready" ]; then
   echo "First start: creating the demo institutions, accounts and keys..."
+  [ "$MODE" != cloud ] || echo "This can take a few minutes, because every step is saved in the cloud."
   "$PY" backend/scripts/bootstrap_platform.py
   "$PY" backend/scripts/seed_demo.py
   touch "$D/ready"

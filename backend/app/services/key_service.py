@@ -22,6 +22,7 @@ from pqdx_core.signing import (
 )
 from pqdx_core.tlog import build_sth_body, build_tlog_event, tlog_leaf_hash
 
+from ..cloud.client import CloudUnavailable
 from ..config import Settings
 from ..core.clock import format_iso, utc_now, utc_now_iso
 from ..core.errors import ApiError
@@ -325,6 +326,9 @@ class KeyService:
                 )
                 stmts.extend(tlog_stmts)
                 await self.db.batch(stmts)
+        except CloudUnavailable:
+            # The key may have been registered, so its key file must stay
+            raise
         except Exception:
             target_path.unlink(missing_ok=True)
             raise

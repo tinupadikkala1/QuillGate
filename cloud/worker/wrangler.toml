@@ -1,3 +1,5 @@
+# Used as it is by `npm run dev` (a simulation on this computer).
+# scripts/setup.sh copies it to wrangler.deploy.toml with your real database id.
 name = "quillgate-cloud-worker"
 main = "src/index.ts"
 compatibility_date = "2024-11-01"
@@ -8,5 +10,5 @@ database_name = "quillgate-db"
 database_id = "00000000-0000-0000-0000-000000000000"
 
 [[r2_buckets]]
-binding = "OBJECTS"
+binding = "BUCKET"
 bucket_name = "quillgate-objects"
