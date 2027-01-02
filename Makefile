@@ -1,4 +1,4 @@
-.PHONY: setup dev test lint bench demo e2e
+.PHONY: setup dev test lint bench demo e2e desktop
 
 setup:
 	cd backend && python3 -m venv ../.venv && ../.venv/bin/pip install --upgrade pip && ../.venv/bin/pip install -r requirements-dev.txt && ../.venv/bin/pip install -e .
@@ -6,6 +6,9 @@ setup:
 
 dev:
 	bash backend/scripts/run_dev.sh
+
+desktop:
+	bash desktop/install.sh
 
 test:
 	.venv/bin/pytest backend/tests -q

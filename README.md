@@ -34,7 +34,7 @@ Crypto-agile, post-quantum secure document exchange and verification platform fo
 
 ## Quick Start
 
-**Quickest way to see it running:** run `make setup` once, then `make dev`, and open <http://localhost:5173>. Press Ctrl+C to stop. It creates demo accounts and keeps its data in `data/demo`. The steps below are for a manual setup.
+**Quickest way to see it running:** run `make setup` once, then `make dev`, and open <http://localhost:5173>. Press Ctrl+C to stop. It creates demo accounts and keeps its data in `data/demo`. On Linux, `make desktop` adds a QuillGate icon to the applications menu that opens it in its own window, without a terminal (needs Chrome or Chromium). The steps below are for a manual setup.
 
 ```bash
 # 1. Backend virtualenv & dependencies

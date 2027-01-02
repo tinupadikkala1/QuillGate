@@ -3,7 +3,7 @@
 # Everything it stores lives in data/demo; delete that folder to start fresh.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-D="$PWD/data/demo"
+D="${QUILLGATE_DATA:-$PWD/data/demo}"
 PY="$PWD/.venv/bin/python"
 
 [ -x "$PY" ] && [ -d frontend/node_modules ] || { echo "Run 'make setup' first."; exit 1; }
@@ -31,7 +31,7 @@ if [ ! -f "$D/ready" ]; then
   touch "$D/ready"
 fi
 
-trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+trap 'kill $(jobs -p) 2>/dev/null || true; wait || true' EXIT
 trap 'exit 0' INT TERM
 .venv/bin/uvicorn app.main:create_app --app-dir backend --factory --host 127.0.0.1 --port 8000 --log-level warning &
 (cd frontend && exec node_modules/.bin/vite --port 5173 --strictPort --logLevel warn) &
