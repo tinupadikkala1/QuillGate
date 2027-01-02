@@ -8,7 +8,7 @@ from .canonical import b64u_decode, canonical_json, hex_decode, sha256
 from .cosign import VerifiedCosig, evaluate_threshold
 from .evidence import validate_chain
 from .manifest import validate_manifest
-from .profiles import get_profile
+from .profiles import PROFILES, get_profile
 from .redaction import verify_revealed_entries
 from .signing import (
     SigComponent,
@@ -567,6 +567,7 @@ def verify_disclosure_bundle(
     schema_id = header["schema_id"]
     created_at = header["created_at"]
     keys_map: dict[str, dict[str, Any]] = {}
+    status_by_key = {k["key_id"]: k for k in sl["list"].get("keys", [])}
     d2_ok = True
     for kw in bundle.get("issuer_keys", []):
         entry = kw["entry"]
@@ -580,11 +581,20 @@ def verify_disclosure_bundle(
             ctx_key_entry(kid),
             canonical_json(entry),
         )
-        if not dir_ok or not (entry["valid_from"] <= created_at <= entry["valid_until"]):
+        st = status_by_key.get(kid)
+        revoked_at = (st or {}).get("revoked_effective_at")
+        if (
+            not dir_ok
+            or st is None
+            or entry["purpose"] != "sig"
+            or entry["institution_id"] != header["issuer_institution_id"]
+            or not (entry["valid_from"] <= created_at <= entry["valid_until"])
+            or (revoked_at and revoked_at <= created_at)
+        ):
             d2_ok = False
         keys_map[kid] = entry
     checks.append(
-        CheckResult("D-02", "issuer_keys", "pass" if d2_ok else "fail", "Issuer key entries valid." if d2_ok else "Issuer key entry invalid or expired.")
+        CheckResult("D-02", "issuer_keys", "pass" if d2_ok else "fail", "Issuer key entries valid." if d2_ok else "Issuer key entry invalid, expired, revoked or not the issuer's.")
     )
 
     # D-03: header signatures
@@ -593,8 +603,8 @@ def verify_disclosure_bundle(
     try:
         algs = [s["algorithm"] for s in sorted(h_sigs_raw, key=lambda x: int(x["component_index"]))]
         prof_id = next(
-            pid for pid, p in {1: ("ECDSA-P256",), 2: ("ML-DSA-65",), 3: ("ECDSA-P256", "ML-DSA-65"), 4: ("SLH-DSA-SHA2-128s",), 5: ("ML-DSA-65", "SLH-DSA-SHA2-128s"), 6: ("ML-DSA-44",), 7: ("ML-DSA-87")}.items()
-            if list(p) == algs
+            pid for pid, p in PROFILES.items()
+            if list(p.sig) == algs
         )
         profile = get_profile(prof_id)
         comps = [
@@ -650,8 +660,8 @@ def verify_disclosure_bundle(
             e_keys = {k["entry"]["key_id"]: k["entry"] for k in pres.get("exporter_keys", [])}
             algs = [c.algorithm for c in p_sigs]
             p_prof_id = next(
-                pid for pid, p in {1: ("ECDSA-P256",), 2: ("ML-DSA-65",), 3: ("ECDSA-P256", "ML-DSA-65"), 4: ("SLH-DSA-SHA2-128s",), 5: ("ML-DSA-65", "SLH-DSA-SHA2-128s"), 6: ("ML-DSA-44",), 7: ("ML-DSA-87")}.items()
-                if list(p) == algs
+                pid for pid, p in PROFILES.items()
+                if list(p.sig) == algs
             )
             p_prof = get_profile(p_prof_id)
             p_pks = [(c.key_id, b64u_decode(e_keys[c.key_id]["public_key_b64u"])) for c in p_sigs]

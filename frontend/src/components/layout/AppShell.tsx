@@ -28,6 +28,7 @@ import {
   PlayCircle,
 } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
+import { ChangePasswordPage } from '../../pages/ChangePasswordPage';
 
 interface NavItem {
   to: string;
@@ -62,7 +63,7 @@ const MAIN_NAV: NavItem[] = [
 
 export function AppShell({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
-  const { user, logout } = useAuth();
+  const { user, logout, pwdChangeRequired } = useAuth();
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
@@ -181,7 +182,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-7xl flex-1 p-6">{children}</main>
+        <main className="mx-auto w-full max-w-7xl flex-1 p-6">
+          {user && pwdChangeRequired ? <ChangePasswordPage /> : children}
+        </main>
       </div>
     </div>
   );

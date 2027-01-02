@@ -54,7 +54,7 @@ async def append_archival_seal(
         raise ApiError("CONFLICT", "Only sent documents can receive archival seals.")
 
     if "SLH-DSA-SHA2-128s" not in reg.enabled_sig_names():
-        raise ApiError("FEATURE_UNAVAILABLE", "SLH-DSA-SHA2-128s is not available in this runtime.")
+        raise ApiError("ARCHIVE_UNAVAILABLE", "SLH-DSA-SHA2-128s is not available in this runtime.")
 
     arch_key = await db.fetch_one(
         "SELECT id, algorithm, public_key_b64u, valid_from, valid_until FROM keys "
@@ -63,7 +63,7 @@ async def append_archival_seal(
         (PLATFORM_INST_ID,),
     )
     if arch_key is None:
-        raise ApiError("FEATURE_UNAVAILABLE", "Platform archive_sig (SLH-DSA-SHA2-128s) key not configured.")
+        raise ApiError("ARCHIVE_UNAVAILABLE", "Platform archive_sig (SLH-DSA-SHA2-128s) key not configured.")
     arch_sk = vault.get_secret("platform", arch_key["id"])
 
     admin_key = await db.fetch_one(

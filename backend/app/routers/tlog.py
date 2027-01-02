@@ -260,7 +260,7 @@ async def witness_latest_sth(
         (PLATFORM_INST_ID,),
     )
     if wit_key is None:
-        raise ApiError("FEATURE_UNAVAILABLE", "Platform witness_sig key is not configured.")
+        raise ApiError("NO_SIGNING_KEY", "Platform witness_sig key is not configured.")
     wit_sk = vault.get_secret("platform", wit_key["id"])
     body = build_sth_body(int(sth["tree_size"]), sth["root_hash_hex"], sth["timestamp"])
     w_sig = sign_single(reg, wit_key["algorithm"], wit_sk, b"sth-witness/v2", ctx_sth(), canonical_json(body))

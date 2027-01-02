@@ -36,6 +36,7 @@ from ..core.ids import new_id
 from ..db.base import Database, Stmt
 from ..deps import get_audit, get_current_user, get_db, get_registry, get_settings, get_storage, get_vault, require
 from ..services.audit_service import AuditService
+from ..services.evidence_service import anchor_from_row, build_key_evidence, get_admin_key_row
 from ..services.key_service import PLATFORM_INST_ID
 from ..services.key_vault import KeyVault
 from ..storage.base import ObjectStorage
@@ -1770,6 +1771,8 @@ async def build_selective_disclosure(
     )
     sigs = [{"component_index": 0, "algorithm": krow["algorithm"], "key_id": krow["id"], "signature_b64u": sig_b64u}]
     bundle_hash = sha256(canonical_json({"header": header, "revealed": revealed, "hidden_count": hidden_count})).hex()
+    admin_row = await get_admin_key_row(db)
+    issuer_keys, status_list = await build_key_evidence(db, reg, vault, admin_row, [krow["id"]])
 
     await db.batch(
         [
@@ -1853,6 +1856,12 @@ async def build_selective_disclosure(
             "signature": sigs[0],
             "bundle_sha256_hex": bundle_hash,
             "created_at": now,
+            # Everything below lets `pqdx-verify disclosure` check the file without this server
+            "header_signatures": sigs,
+            "issuer_keys": issuer_keys,
+            "platform_keys": [anchor_from_row(admin_row)],
+            "status_list": status_list,
+            "presentation": None,
         },
     }
 

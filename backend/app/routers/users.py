@@ -128,7 +128,7 @@ async def create_user(
     now = utc_now_iso()
     await db.execute(
         "INSERT INTO users (id, institution_id, email, display_name, password_hash, role, officer_role, "
-        "is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+        "is_active, must_change_password, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)",
         (uid, target_inst_id, str(body.email), body.display_name, ph.hash(body.password), body.role, body.officer_role, now, now),
     )
     await audit.append(

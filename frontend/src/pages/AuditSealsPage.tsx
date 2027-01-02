@@ -325,7 +325,7 @@ export function AuditSealsPage() {
           <div className="mt-4 space-y-3">
             <div
               className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-2.5 text-xs font-semibold ${
-                proofCheckRes.verdict === 'PASS'
+                proofCheckRes.verdict === 'VERIFIED'
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                   : 'border-rose-200 bg-rose-50 text-rose-800'
               }`}
@@ -335,7 +335,7 @@ export function AuditSealsPage() {
                 {proofCheckRes.verdict}
               </span>
               <StatusChip
-                tone={proofCheckRes.verdict === 'PASS' ? 'green' : 'red'}
+                tone={proofCheckRes.verdict === 'VERIFIED' ? 'green' : 'red'}
                 label={tamperedMode ? `TAMPER ${proofCheckRes.verdict}` : proofCheckRes.verdict}
               />
             </div>
@@ -346,7 +346,7 @@ export function AuditSealsPage() {
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-xs font-bold text-slate-800">{c.id}</span>
                     <StatusChip
-                      tone={c.status === 'PASS' ? 'green' : c.status === 'WARN' ? 'amber' : 'red'}
+                      tone={c.status === 'pass' ? 'green' : c.status === 'fail' ? 'red' : 'amber'}
                       label={c.status}
                     />
                   </div>

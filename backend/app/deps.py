@@ -39,8 +39,11 @@ def get_registry(request: Request) -> AlgorithmRegistry:
     return request.app.state.registry  # type: ignore[no-any-return]
 
 
-async def get_current_user(request: Request) -> dict[str, Any]:
-    """Authenticate Bearer JWT, verify active user and unrevoked session."""
+async def get_session_user(request: Request) -> dict[str, Any]:
+    """Authenticate Bearer JWT, verify active user and unrevoked session.
+
+    Use only for the routes open before a forced password change; others use get_current_user.
+    """
     auth_header = request.headers.get("Authorization", "")
     if not auth_header.startswith("Bearer "):
         raise ApiError("UNAUTHENTICATED", "Sign in to continue.")
@@ -66,7 +69,7 @@ async def get_current_user(request: Request) -> dict[str, Any]:
 
     user = await db.fetch_one(
         "SELECT u.id, u.institution_id, u.email, u.display_name, u.role, u.officer_role, "
-        "u.is_active, u.last_login_at, i.slug AS institution_slug, i.name AS institution_name, "
+        "u.is_active, u.last_login_at, u.must_change_password, i.slug AS institution_slug, i.name AS institution_name, "
         "i.status AS institution_status "
         "FROM users u JOIN institutions i ON i.id = u.institution_id WHERE u.id = ?",
         (claims["sub"],),
@@ -75,8 +78,19 @@ async def get_current_user(request: Request) -> dict[str, Any]:
         raise ApiError("UNAUTHENTICATED", "User account is inactive.")
 
     user["session_id"] = claims["jti"]
-    user["pwd_change_required"] = bool(claims.get("pwd_change", False))
+    user["pwd_change_required"] = bool(user["must_change_password"])
     user["permissions"] = permissions_for_role(user["role"])
+    return user
+
+
+async def get_current_user(user: dict[str, Any] = Depends(get_session_user)) -> dict[str, Any]:
+    """Authenticated user who is not still on an initial password set by someone else (C2)."""
+    if user["pwd_change_required"]:
+        raise ApiError(
+            "FORBIDDEN",
+            "Change your initial password before continuing.",
+            details={"reason": "password_change_required"},
+        )
     return user
 
 

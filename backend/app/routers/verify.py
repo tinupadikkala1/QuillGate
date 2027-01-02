@@ -1,24 +1,22 @@
 """backend/app/routers/verify.py - E3 offline evidence bundle export, trust anchor, and public verifier."""
 import json
-from datetime import timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends
 from pqdx_core.algorithms import AlgorithmRegistry
 from pqdx_core.bundle import verify_offline_bundle
-from pqdx_core.canonical import b64u_decode, canonical_json
-from pqdx_core.signing import ctx_status_list, sign_single
+from pqdx_core.canonical import b64u_decode
 from pydantic import BaseModel, ConfigDict
 
 from ..config import Settings
-from ..core.clock import utc_now, utc_now_iso
+from ..core.clock import utc_now_iso
 from ..core.errors import ApiError
 from ..db.base import Database
 from ..deps import get_audit, get_db, get_registry, get_settings, get_vault, require
 from ..services.audit_epoch_service import DOC_PROOF_EVENTS, AuditEpochService
 from ..services.audit_service import AuditService
 from ..services.document_service import load_cosignatures
-from ..services.key_service import PLATFORM_INST_ID, build_directory_entry
+from ..services.evidence_service import anchor_from_row, build_key_evidence, get_admin_key_row
 from ..services.key_vault import KeyVault
 
 router = APIRouter(prefix="/api/v1", tags=["verify"])
@@ -34,32 +32,10 @@ class VerifyBundleIn(Base):
     file_b64u: str | None = None
 
 
-async def _get_admin_key_row(db: Database) -> dict[str, Any]:
-    row = await db.fetch_one(
-        "SELECT id, algorithm, public_key_b64u, fingerprint_hex, purpose "
-        "FROM keys WHERE institution_id = ? AND purpose = 'admin_sig' AND status = 'active' "
-        "ORDER BY created_at DESC LIMIT 1",
-        (PLATFORM_INST_ID,),
-    )
-    if row is None:
-        raise ApiError("INTERNAL_ERROR", "Platform admin_sig key not found.")
-    return row
-
-
-def _anchor_from_row(row: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "key_id": row["id"],
-        "purpose": row["purpose"],
-        "algorithm": row["algorithm"],
-        "public_key_b64u": row["public_key_b64u"],
-        "fingerprint_hex": row["fingerprint_hex"],
-    }
-
-
 @router.get("/public/trust-anchor")
 async def get_trust_anchor(db: Database = Depends(get_db)) -> dict[str, Any]:
-    row = await _get_admin_key_row(db)
-    return _anchor_from_row(row)
+    row = await get_admin_key_row(db)
+    return anchor_from_row(row)
 
 
 @router.post("/public/verify-bundle")
@@ -70,7 +46,7 @@ async def verify_bundle_public(
 ) -> dict[str, Any]:
     anchor = body.trust_anchor
     if anchor is None:
-        anchor = _anchor_from_row(await _get_admin_key_row(db))
+        anchor = anchor_from_row(await get_admin_key_row(db))
     file_bytes = b64u_decode(body.file_b64u) if body.file_b64u else None
     try:
         verdict, checks, status_issued_at = verify_offline_bundle(
@@ -121,8 +97,7 @@ async def export_document_bundle(
     if not sig_rows:
         raise ApiError("CONFLICT", "Document has no origin signatures yet.")
 
-    admin_row = await _get_admin_key_row(db)
-    admin_sk = vault.get_secret("platform", admin_row["id"])
+    admin_row = await get_admin_key_row(db)
     manifest = json.loads(doc["manifest_json"])
     signatures = [
         {
@@ -138,49 +113,8 @@ async def export_document_bundle(
 
     # Collect directory-signed entries for the sender and officer keys that signed this document
     sender_kids: list[str] = list(manifest.get("sender", {}).get("key_ids", []))
-    key_wrappers: list[dict[str, Any]] = []
-    status_keys: list[dict[str, Any]] = []
-    for kid in dict.fromkeys([*sender_kids, *(c["key_id"] for c in cosignatures)]):
-        krow = await db.fetch_one("SELECT * FROM keys WHERE id = ?", (kid,))
-        if krow is None:
-            continue
-        entry = build_directory_entry(krow)
-        key_wrappers.append(
-            {
-                "entry": entry,
-                "directory_signature_b64u": krow["directory_signature_b64u"],
-            }
-        )
-        rev_row = await db.fetch_one(
-            "SELECT effective_at FROM revocations WHERE entity_type = 'key' AND entity_id = ?",
-            (kid,),
-        )
-        status_keys.append(
-            {
-                "key_id": krow["id"],
-                "status": krow["status"],
-                "revoked_effective_at": rev_row["effective_at"] if rev_row else None,
-            }
-        )
-
-    # Status list signed by platform admin_sig key
-    now_dt = utc_now()
-    issued_at = now_dt.isoformat().replace("+00:00", "Z")
-    valid_until = (now_dt + timedelta(days=7)).isoformat().replace("+00:00", "Z")
-    revoked_rows = await db.fetch_all("SELECT id FROM documents WHERE revoked_at IS NOT NULL")
-    sl_body = {
-        "issued_at": issued_at,
-        "valid_until": valid_until,
-        "keys": status_keys,
-        "revoked_documents": [r["id"] for r in revoked_rows],
-    }
-    sl_sig = sign_single(
-        reg,
-        admin_row["algorithm"],
-        admin_sk,
-        b"status-list/v2",
-        ctx_status_list(),
-        canonical_json(sl_body),
+    key_wrappers, status_list = await build_key_evidence(
+        db, reg, vault, admin_row, [*sender_kids, *(c["key_id"] for c in cosignatures)]
     )
 
     # Attach any sealed A9 audit proofs for this document
@@ -204,8 +138,8 @@ async def export_document_bundle(
     return {
         "format": "pqdx-bundle/1",
         "created_at": utc_now_iso(),
-        "platform_keys": [_anchor_from_row(admin_row)],
-        "status_list": {"list": sl_body, "signature_b64u": sl_sig},
+        "platform_keys": [anchor_from_row(admin_row)],
+        "status_list": status_list,
         "keys": key_wrappers,
         "document": {
             "manifest": manifest,

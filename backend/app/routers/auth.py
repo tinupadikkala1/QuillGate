@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..config import Settings
 from ..core.errors import ApiError
 from ..core.ratelimit import SlidingWindowLimiter
-from ..deps import get_audit, get_current_user, get_db, get_settings, get_vault
+from ..deps import get_audit, get_db, get_session_user, get_settings, get_vault
 from ..services.auth_service import AuthService, shape_user_out
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -129,7 +129,7 @@ async def refresh(
 @router.post("/logout", status_code=204)
 async def logout(
     response: Response,
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(get_session_user),
     db: Any = Depends(get_db),
     cfg: Settings = Depends(get_settings),
     audit: Any = Depends(get_audit),
@@ -142,14 +142,14 @@ async def logout(
 
 
 @router.get("/me")
-async def me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+async def me(user: dict[str, Any] = Depends(get_session_user)) -> dict[str, Any]:
     return shape_user_out(user)
 
 
 @router.post("/change-password", status_code=204)
 async def change_password(
     body: ChangePasswordRequest,
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(get_session_user),
     db: Any = Depends(get_db),
     cfg: Settings = Depends(get_settings),
     audit: Any = Depends(get_audit),

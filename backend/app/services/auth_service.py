@@ -128,7 +128,7 @@ class AuthService:
         """Return (TokenResponse dict, raw_refresh_token)."""
         user = await self.db.fetch_one(
             "SELECT u.id, u.institution_id, u.email, u.display_name, u.password_hash, u.role, "
-            "u.officer_role, u.is_active, u.failed_login_count, u.locked_until, u.last_login_at, "
+            "u.officer_role, u.is_active, u.failed_login_count, u.locked_until, u.last_login_at, u.must_change_password, "
             "i.slug AS institution_slug, i.name AS institution_name, i.status AS institution_status "
             "FROM users u JOIN institutions i ON i.id = u.institution_id WHERE u.email = ?",
             (email.strip(),),
@@ -182,7 +182,7 @@ class AuthService:
         raw_refresh, refresh_hash = generate_refresh_token()
         session_id = new_id()
         expires_at = format_iso(now + timedelta(days=self.settings.refresh_token_ttl_days))
-        pwd_change = user["last_login_at"] is None and user["role"] != "platform_admin"
+        pwd_change = bool(user["must_change_password"])
 
         await self.db.batch(
             [
@@ -249,7 +249,7 @@ class AuthService:
 
         user = await self.db.fetch_one(
             "SELECT u.id, u.institution_id, u.email, u.display_name, u.role, u.officer_role, "
-            "u.is_active, u.last_login_at, i.slug AS institution_slug, i.name AS institution_name, "
+            "u.is_active, u.last_login_at, u.must_change_password, i.slug AS institution_slug, i.name AS institution_name, "
             "i.status AS institution_status "
             "FROM users u JOIN institutions i ON i.id = u.institution_id WHERE u.id = ?",
             (session["user_id"],),
@@ -257,6 +257,7 @@ class AuthService:
         if user is None or not user["is_active"]:
             raise ApiError("UNAUTHENTICATED", "Account is inactive.")
 
+        pwd_change = bool(user["must_change_password"])
         new_raw, new_digest = generate_refresh_token()
         new_sid = new_id()
         expires_at = format_iso(now + timedelta(days=self.settings.refresh_token_ttl_days))
@@ -276,13 +277,14 @@ class AuthService:
             role=user["role"],
             session_id=new_sid,
             ttl_minutes=self.settings.access_token_ttl_minutes,
+            pwd_change=pwd_change,
         )
         return (
             {
                 "access_token": access_token,
                 "token_type": "bearer",
                 "expires_in": expires_in,
-                "pwd_change_required": False,
+                "pwd_change_required": pwd_change,
                 "user": shape_user_out(user),
             },
             new_raw,
@@ -315,7 +317,7 @@ class AuthService:
         await self.db.batch(
             [
                 Stmt(
-                    "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+                    "UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?",
                     (new_hash, now, user_id),
                 ),
                 Stmt(
