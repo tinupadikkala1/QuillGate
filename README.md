@@ -73,7 +73,7 @@ Run `make cloud-setup` once, then `make cloud`. [`cloud/worker/README.md`](cloud
 
 ## Verification
 
-- **Backend tests** (`214 passed`):
+- **Backend tests** (`215 passed`):
   ```bash
   .venv/bin/pytest backend/tests -q
   ```

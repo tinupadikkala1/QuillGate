@@ -400,3 +400,43 @@ async def test_cloud_page_when_running_locally(tmp_path: Path) -> None:
             assert (await client.post("/api/v1/admin/cloud/integrity-check")).status_code == 401
             r = await client.post("/api/v1/admin/cloud/integrity-check", headers=admin)
             assert {c["status"] for c in r.json().values()} == {"pass"}
+
+
+@pytest.mark.asyncio
+async def test_public_demo_passwords_are_replaced(tmp_path: Path) -> None:
+    from scripts.secure_demo import _load, secure
+
+    cfg = _settings(tmp_path, "", "", db_backend="sqlite", storage_backend="local")
+    await bootstrap(cfg, require_liboqs=False)
+    await seed(cfg, require_liboqs=False)
+    out = tmp_path / "passwords.txt"
+    accounts, keys = await secure(out, cfg)
+    assert accounts == 14 and keys > 0
+    assert out.stat().st_mode & 0o077 == 0
+    new = _load(out)
+    assert len(set(new.values())) == len(new) == 14 + 3
+    before = out.read_bytes()
+    assert await secure(out, cfg) == (0, 0) and out.read_bytes() == before
+
+    app = create_app(cfg, require_liboqs=False)
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+
+            async def login(email: str, pw: str) -> httpx.Response:
+                return await client.post("/api/v1/auth/login", json={"email": email, "password": pw})
+
+            assert (await login("admin@pqdx.local", "ChangeMe-Admin-2026!")).status_code == 401
+            assert (await login("staff@college-a.test", DEMO_PASS)).status_code == 401
+            assert (await login("admin@pqdx.local", new["admin@pqdx.local"])).status_code == 200
+            r = await login("staff@college-a.test", new["staff@college-a.test"])
+            h = {"Authorization": f"Bearer {r.json()['access_token']}"}
+            mine = (await client.get("/api/v1/keys/mine", headers=h)).json()
+            ids = [k["id"] for k in mine if k["purpose"] in ("kem", "sig")]
+
+            async def unlock(passphrase: str) -> httpx.Response:
+                return await client.post(
+                    "/api/v1/keys/unlock", headers=h, json={"key_ids": ids, "passphrase": passphrase}
+                )
+
+            assert ids and (await unlock(DEMO_KEY_PASS)).status_code == 403
+            assert (await unlock(new["college-a"])).status_code == 200

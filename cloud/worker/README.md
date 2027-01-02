@@ -33,8 +33,9 @@ between them.
 **Keep the folder `data/cloud`.** It holds the private keys that belong to the cloud database.
 Without it the cloud records can still be read, but nobody can sign or open documents.
 
-The demo accounts use passwords that are public in this repository. Change them before you let
-anyone else reach the app.
+The demo passwords in this repository are public, so the first `make cloud` replaces them with random
+ones. You find them in `data/cloud/passwords.txt`, a file only you can read. `make dev` keeps the
+simple demo passwords, because only this computer can reach it.
 
 ## How it stays safe
 

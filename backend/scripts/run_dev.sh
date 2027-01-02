@@ -40,6 +40,11 @@ if [ ! -f "$D/ready" ]; then
   "$PY" backend/scripts/seed_demo.py
   touch "$D/ready"
 fi
+if [ "$MODE" = cloud ] && [ ! -f "$D/secured" ]; then
+  echo "Replacing the public demo passwords with private ones..."
+  PYTHONPATH=backend "$PY" backend/scripts/secure_demo.py "$D/passwords.txt"
+  touch "$D/secured"
+fi
 
 trap 'kill $(jobs -p) 2>/dev/null || true; wait || true' EXIT
 trap 'exit 0' INT TERM
@@ -47,6 +52,7 @@ trap 'exit 0' INT TERM
 (cd frontend && exec node_modules/.bin/vite --port 5173 --strictPort --logLevel warn) &
 echo
 echo "QuillGate is starting. Open http://localhost:5173 in your browser."
+[ "$MODE" != cloud ] || echo "Your passwords are in $D/passwords.txt"
 echo "Press Ctrl+C here to stop it."
 wait -n
 echo "One part of QuillGate stopped, so the rest is being stopped too."

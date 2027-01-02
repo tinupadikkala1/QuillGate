@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -96,7 +97,8 @@ async def test_r5_predicate_disclosure_zero_leakage_and_tamper(tmp_path: Path) -
             # Exact secret values 385 and 24 must NOT appear anywhere in disclosed predicates
             # (checking revealed_predicates avoids random digit hits inside the 3.3 KB ML-DSA-65 signature)
             revealed_json = json.dumps(bundle["revealed_predicates"])
-            assert "385" not in revealed_json
+            # As a value of its own: the same digits can turn up inside a random salt or hash
+            assert not re.search(r"(?<![\w-])385(?![\w-])", revealed_json)
             assert '"age"' not in revealed_json
             assert len(bundle["revealed_predicates"]) == 1
             assert bundle["revealed_predicates"][0]["name"] == "_pred:gpa>=350"
