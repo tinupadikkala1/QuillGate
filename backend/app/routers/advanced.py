@@ -611,6 +611,18 @@ async def create_document_receipt(
             "signature_valid": bool(sigs and "signature_b64u" in sigs[0]),
             "created_at": existing["created_at"],
         }
+    # A signed receipt is evidence, so its verdict must match the recipient's recorded outcome
+    required_status = {"verified": "VERIFIED", "failed": "VERIFICATION_FAILED", "rejected": "REJECTED"}[body.verdict]
+    rec = await db.fetch_one(
+        "SELECT status FROM document_recipients WHERE document_id = ? AND recipient_institution_id = ?",
+        (doc_id, user["institution_id"]),
+    )
+    if rec is None or rec["status"] != required_status:
+        current = rec["status"] if rec is not None else "none"
+        raise ApiError(
+            "INVALID_STATE",
+            f"Cannot sign a '{body.verdict}' receipt: recipient status is {current}, expected {required_status}.",
+        )
     krow, sk = await _get_unlocked_inst_sig_key(db, vault, user["institution_id"], user["id"])
     rid = new_id()
     now = utc_now_iso()
@@ -1371,6 +1383,17 @@ async def dispatch_merkle_batch(
             raise ApiError("NOT_FOUND", f"Document {did} not found.")
         if d["status"] != "UPLOADED" or not d["draft_path"]:
             raise ApiError("INVALID_STATE", f"Document {did} must be UPLOADED with an active draft.")
+        # AD-08: batches carry no co-signatures, so a type that needs t-of-n approval must be sent individually
+        ap_row = await db.fetch_one(
+            "SELECT id FROM approval_policies WHERE institution_id = ? AND document_type = ? AND is_active = 1 LIMIT 1",
+            (user["institution_id"], d["document_type"]),
+        )
+        if ap_row is not None:
+            raise ApiError(
+                "BATCH_FEATURE_CONFLICT",
+                f"Document '{d['title']}' needs officer approval and cannot be sent in a batch. Send it individually.",
+                {"document_id": did, "document_type": d["document_type"]},
+            )
         draft_path = (Path(cfg.draft_storage_dir).resolve() / d["draft_path"]).resolve()
         pt = draft_path.read_bytes()
         if sha256(pt).hex() != d["sha256_hex"]:

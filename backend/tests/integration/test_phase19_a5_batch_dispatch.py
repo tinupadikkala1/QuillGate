@@ -100,3 +100,47 @@ async def test_a5_bulk_batch_dispatch_and_verify(tmp_path: Path) -> None:
                 assert chk8["status"] == "pass" and "batch" in chk8["detail"].lower()
                 dl = await client.get(f"/api/v1/documents/{did}/plaintext", headers=hb)
                 assert dl.status_code == 200 and dl.content == payloads[did]
+
+            # AD-08 / SEC-A5-06: a batch cannot bypass t-of-n approval, and nothing in the mixed batch is sent
+            r_adm = await client.post("/api/v1/auth/login", json={"email": "admin@pqdx.local", "password": "ChangeMe-Admin-2026!"})
+            hadm = {"Authorization": f"Bearer {r_adm.json()['access_token']}"}
+            ap = await client.post(
+                "/api/v1/approvals/policies",
+                headers=hadm,
+                json={
+                    "institution_id": r_a.json()["user"]["institution"]["id"],
+                    "document_type": "degree_certificate",
+                    "threshold_t": 2,
+                    "allowed_roles": ["Controller", "Dean", "Registrar"],
+                },
+            )
+            assert ap.status_code == 201, ap.text
+            mixed: list[str] = []
+            for doc_type in ("circular", "degree_certificate"):
+                up = await client.post(
+                    "/api/v1/documents",
+                    headers=ha,
+                    files={"file": (f"{doc_type}.txt", io.BytesIO(b"mixed batch payload\n"), "text/plain")},
+                    data={"title": doc_type, "document_type": doc_type},
+                )
+                assert up.status_code == 201, up.text
+                mixed.append(up.json()["id"])
+            blocked = await client.post(
+                "/api/v1/batches/dispatch",
+                headers=ha,
+                json={"document_ids": mixed, "recipient_institution_ids": [inst_b], "profile_id": prof_id},
+            )
+            assert blocked.status_code == 422, blocked.text
+            assert blocked.json()["error"]["code"] == "BATCH_FEATURE_CONFLICT"
+            for did in mixed:
+                row = await app.state.db.fetch_one("SELECT status FROM documents WHERE id = ?", (did,))
+                assert row is not None and row["status"] == "UPLOADED"
+            assert (await client.get("/api/v1/batches", headers=ha)).json()["total"] == 1
+
+            # The document type without an approval policy can still be batched
+            ok = await client.post(
+                "/api/v1/batches/dispatch",
+                headers=ha,
+                json={"document_ids": mixed[:1], "recipient_institution_ids": [inst_b], "profile_id": prof_id},
+            )
+            assert ok.status_code == 201, ok.text

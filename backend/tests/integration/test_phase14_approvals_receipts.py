@@ -104,7 +104,34 @@ async def test_phase14_approval_policies_and_receipts(tmp_path: Path) -> None:
             sent = await client.post(f"/api/v1/documents/{doc_id}/send", headers=ha)
             assert sent.status_code == 200, sent.text
 
-            # 3. Receipt before B unlocks key -> 409 KEY_LOCKED
+            # 3. A receipt must match what the recipient actually did: nothing can be signed on delivery or accept alone
+            async def sign_receipt(verdict: str):
+                return await client.post(f"/api/v1/documents/{doc_id}/receipts", headers=hb, json={"verdict": verdict})
+
+            for verdict in ("verified", "failed", "rejected"):
+                early = await sign_receipt(verdict)
+                assert early.status_code == 409 and early.json()["error"]["code"] == "INVALID_STATE", early.text
+            assert (await client.post(f"/api/v1/documents/{doc_id}/accept", headers=hb)).status_code == 200
+            accepted_only = await sign_receipt("verified")
+            assert accepted_only.status_code == 409 and accepted_only.json()["error"]["code"] == "INVALID_STATE"
+
+            # Unlock only B's KEM key and verify the document
+            kem_b_ids = [
+                k["id"]
+                for k in (await client.get("/api/v1/keys/mine", headers=hb)).json()
+                if k["status"] == "active" and k["purpose"] == "kem"
+            ]
+            assert (await client.post("/api/v1/keys/unlock", headers=hb, json={"key_ids": kem_b_ids, "passphrase": DEMO_KEY_PASS})).status_code == 200
+            ver = await client.post(f"/api/v1/documents/{doc_id}/verify", headers=hb)
+            assert ver.status_code == 200 and ver.json()["overall"] == "verified", ver.text
+
+            # The verdict must agree with the verification outcome
+            for verdict in ("failed", "rejected"):
+                wrong = await sign_receipt(verdict)
+                assert wrong.status_code == 409 and wrong.json()["error"]["code"] == "INVALID_STATE"
+            assert (await client.get(f"/api/v1/documents/{doc_id}/receipts", headers=hb)).json()["total"] == 0
+
+            # Receipt before B unlocks the signing key -> 409 KEY_LOCKED
             rec_locked = await client.post(
                 f"/api/v1/documents/{doc_id}/receipts",
                 headers=hb,
