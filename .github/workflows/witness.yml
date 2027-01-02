@@ -22,7 +22,7 @@ jobs:
         with:
           ref: ${{ github.ref_name }}
 
-      - name: Fetch checkpoint, verify monotonicity, and append witness log
+      - name: Fetch checkpoint, verify the log only grew, and append witness log
         env:
           CHECKPOINT_URL: ${{ inputs.checkpoint_url || secrets.QUILLGATE_CHECKPOINT_URL }}
         run: |
@@ -30,12 +30,7 @@ jobs:
             echo "QUILLGATE_CHECKPOINT_URL is not configured; skipping fetch cleanly."
             exit 0
           fi
-          mkdir -p witness_log
-          curl -fsSL "$CHECKPOINT_URL" -o witness_log/latest.note
-          python3 scripts/verify_checkpoint.py \
-            --note witness_log/latest.note \
-            --state witness_log/state.json \
-            --history witness_log/history.jsonl
+          python3 scripts/witness_checkpoint.py --dir witness_log
           git config user.name "quillgate-witness-bot"
           git config user.email "witness@users.noreply.github.com"
           git add witness_log/

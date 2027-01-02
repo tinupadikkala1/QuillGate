@@ -3,9 +3,9 @@
 This orphan branch isolates QuillGate's external **anti-equivocation witness** GitHub Actions workflow from the `main` source tree.
 
 ## Files
-- `.github/workflows/witness.yml` — Fetches a C2SP checkpoint JSON (`GET /api/v1/tlog/witness/checkpoint`), verifies strict monotonicity and non-equivocation, and commits updates to `witness_log/`.
-- `scripts/verify_checkpoint.py` — Standalone checker that aborts with exit code `1` on any tree-size rollback or same-size conflicting Merkle root.
-- `witness_log/` — Append-only `history.jsonl`, current `state.json`, and last fetched `latest.note`.
+- `.github/workflows/witness.yml` — Fetches a C2SP checkpoint JSON (`GET /api/v1/tlog/witness/checkpoint`), verifies that the log only grew since the last recorded head, and commits updates to `witness_log/`.
+- `scripts/witness_checkpoint.py` — Standalone checker (Python standard library only, same file as on `main`). For a larger log it fetches `GET /api/v1/tlog/consistency` and requires a valid RFC 6962 proof. It exits with code `1` on a rollback, a same-size fork, or rewritten history. It does not check the head's ML-DSA signature.
+- `witness_log/` — Append-only `history.jsonl` (each head with its proof) and current `state.json`. Empty until the first checkpoint is recorded.
 
 ## Usage
 1. In GitHub repository settings (**Settings → Secrets and variables → Actions**), add secret `QUILLGATE_CHECKPOINT_URL` pointing to your public QuillGate `GET /api/v1/tlog/witness/checkpoint` URL.
