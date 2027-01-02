@@ -16,7 +16,7 @@ interface AnchorRow {
 }
 
 export function ExternalWitnessPanel() {
-  const { authFetch, accessToken } = useAuth();
+  const { user, authFetch, accessToken } = useAuth();
   const qc = useQueryClient();
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -33,6 +33,7 @@ export function ExternalWitnessPanel() {
   const anchorsQ = useQuery({
     queryKey: ['tlog', 'anchors'],
     queryFn: () => authFetch<{ items: AnchorRow[]; total: number }>('/tlog/anchors'),
+    enabled: !!user,
   });
 
   const recordCheckpoint = async () => {

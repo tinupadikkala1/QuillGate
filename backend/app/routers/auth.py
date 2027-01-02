@@ -39,10 +39,18 @@ class ChangePasswordRequest(Base):
     new_password: str = Field(min_length=12, max_length=128)
 
 
+def client_ip(request: Request) -> str | None:
+    """The visitor's address; behind a proxy, the one the proxy reports."""
+    cfg: Settings = request.app.state.settings
+    if cfg.client_ip_header and (reported := request.headers.get(cfg.client_ip_header)):
+        return reported[:64]
+    return request.client.host if request.client else None
+
+
 def _check_login_rate(request: Request) -> None:
     limiter: SlidingWindowLimiter = request.app.state.limiter
     cfg: Settings = request.app.state.settings
-    ip = request.client.host if request.client else "unknown"
+    ip = client_ip(request) or "unknown"
     res = limiter.check("login", ip, cfg.rate_limit_login_per_min)
     if not res.allowed:
         raise ApiError(
@@ -101,7 +109,7 @@ async def login(
         email=str(body.email),
         password=body.password,
         user_agent=request.headers.get("User-Agent"),
-        ip_address=request.client.host if request.client else None,
+        ip_address=client_ip(request),
     )
     _set_refresh_cookie(response, request, raw_refresh, cfg)
     return token_resp

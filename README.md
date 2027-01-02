@@ -66,6 +66,11 @@ npm --prefix frontend run dev
 .venv/bin/pqdx-verify verify bundle.json --trust-anchor trust-anchor.json --file original.pdf
 ```
 
+### Share it with a temporary link
+Run `make share` to let other people open the cloud version from their own computers. It prints a public
+`trycloudflare.com` address that works until you press Ctrl+C, and is different each time. It needs the cloud
+database below, and uses its private passwords (`data/cloud/passwords.txt`), never the public demo ones.
+
 ### Cloud database on Cloudflare D1 and R2 (`E5`)
 Run `make cloud-setup` once, then `make cloud`. [`cloud/worker/README.md`](cloud/worker/README.md) explains each step.
 
@@ -73,7 +78,7 @@ Run `make cloud-setup` once, then `make cloud`. [`cloud/worker/README.md`](cloud
 
 ## Verification
 
-- **Backend tests** (`215 passed`):
+- **Backend tests** (`218 passed`):
   ```bash
   .venv/bin/pytest backend/tests -q
   ```

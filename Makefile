@@ -1,4 +1,4 @@
-.PHONY: setup dev cloud cloud-setup test lint bench demo e2e desktop
+.PHONY: setup dev cloud share cloud-setup test lint bench demo e2e desktop
 
 setup:
 	cd backend && python3 -m venv ../.venv && ../.venv/bin/pip install --upgrade pip && ../.venv/bin/pip install -r requirements-dev.txt && ../.venv/bin/pip install -e .
@@ -12,6 +12,9 @@ cloud-setup:
 
 cloud:
 	bash backend/scripts/run_dev.sh cloud
+
+share:
+	bash backend/scripts/run_dev.sh share
 
 desktop:
 	bash desktop/install.sh

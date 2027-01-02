@@ -28,6 +28,7 @@ from .core.logging import configure_logging
 from .core.ratelimit import SlidingWindowLimiter
 from .db.base import Database
 from .db.migrator import run_migrations
+from .site import SITE_CSP, add_site
 from .services.cloud_service import report_outage
 from .services.audit_service import AuditService
 from .services.key_vault import KeyVault
@@ -178,9 +179,12 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
         response.headers["X-Request-Id"] = req_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Cache-Control"] = "no-store"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+        if cfg.frontend_dist_dir is not None and not request.url.path.startswith("/api/"):
+            response.headers["Content-Security-Policy"] = SITE_CSP
+        else:
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
         return response
 
     # --- Public endpoints (section 6.3.11) ---
@@ -302,4 +306,6 @@ def create_app(settings: Settings | None = None, *, require_liboqs: bool | None 
     async def fuzz_operators() -> list[dict[str, Any]]:
         return list(OPERATORS)
 
+    if cfg.frontend_dist_dir is not None:
+        add_site(app, cfg.frontend_dist_dir)
     return app

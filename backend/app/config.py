@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     rate_limit_default_per_min: int = 120
     rate_limit_heavy_per_min: int = 10
 
+    # One public address for the website and the API (`make share`, hosting)
+    frontend_dist_dir: Path | None = None
+    client_ip_header: str = ""  # set only when every request comes through a proxy that writes it
+
     # Storage and database
     db_backend: Literal["sqlite", "d1"] = "sqlite"
     sqlite_path: Path = Path("./data/pqdx.sqlite3")
