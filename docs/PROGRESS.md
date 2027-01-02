@@ -74,7 +74,7 @@ This file tracks what has been completed (with commit hashes) and any optional f
 
 ## Remaining / Not Feasible for Academic Prototype
 Everything implementable locally in this academic prototype is complete and verified live on `liboqs 0.16.0`. Remaining items in `docs/FUTURE_WORK.md`:
-- Live `E5` run on a real Cloudflare account (the backend is complete; see Phase 25).
+- Live `E5` run with R2 package storage (D1 is live; see Phase 25).
 - Physical HSM / PKCS#11 / cloud KMS hardware behind `KeyCustodyProvider` — *not feasible / not required for prototype*.
 - External third-party witness hosts for multi-org `tlog_sth` co-signing — *not feasible / not required for prototype* (local prototype `witness_sig` key already implemented).
 - Literal `HQC-192` naming — *not feasible locally* (upstream NIST / `liboqs` dependency; mapped to `HQC-3`).
@@ -82,7 +82,7 @@ Everything implementable locally in this academic prototype is complete and veri
 
 ---
 
-- [x] **Phase 25: Cloudflare D1 + R2 backend (`E5`)** — `db/d1.py`, `storage/r2.py`, `cloud/` client and factory, the full Worker, `make cloud-setup`, `make cloud`, and the Cloud Status page. The same tests run against a fake Worker and against the real Worker code in Cloudflare's local simulator. Not yet run on a real Cloudflare account.
+- [x] **Phase 25: Cloudflare D1 + R2 backend (`E5`)** — `db/d1.py`, `storage/r2.py`, `cloud/` client and factory, the full Worker, `make cloud-setup`, `make cloud`, and the Cloud Status page. The same tests run against a fake Worker and against the real Worker code in Cloudflare's local simulator. Run on a real free Cloudflare account on 2027-01-02 with D1: a document was sent, verified and opened, and all integrity checks passed. R2 is not switched on for that account yet.
 
 ## Planned M.Tech Research Extensions (`R1`–`R7`)
 
