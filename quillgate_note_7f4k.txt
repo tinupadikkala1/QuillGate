@@ -1,0 +1,5 @@
+QuillGate (PQDX v1.1.0) is a crypto-agile, post-quantum secure document exchange and verification platform built with FastAPI, SQLite, React, and native liboqs 0.16.0.
+It supports multi-profile hybrid and post-quantum protection modes, officer co-signing, migration jobs, batch issuance, selective disclosure, and an append-only transparency log.
+The platform includes seven M.Tech research extensions (R1-R7) covering hybrid KEM combiners, stochastic Mosca risk analysis, CycloneDX 1.6 CBOMs, and Padme length-hiding envelopes.
+Its security claims are backed by 192 passing live backend tests, an adversarial fuzzer (A11), and 8/8 formal protocol models verified live with ProVerif 2.05.
+Designed as standalone local software running within a 1 MB file cap, it operates offline at zero cloud cost while offering optional external witness and OpenTimestamps anchoring.
