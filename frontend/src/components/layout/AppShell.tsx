@@ -28,6 +28,7 @@ import {
   Activity,
   Layers,
   PlayCircle,
+  UserCog,
   Users,
 } from 'lucide-react';
 import { apiFetch } from '../../api/client';
@@ -55,6 +56,7 @@ const MAIN_NAV: NavItem[] = [
   { to: '/advanced/transparency', label: 'Transparency Log', icon: GitBranch, badge: 'A7' },
   { to: '/admin/policy', label: 'Policy Center', icon: Shield, badge: 'A1' },
   { to: '/admin/institutions', label: 'Institutions', icon: Building2, badge: 'C1' },
+  { to: '/admin/users', label: 'People', icon: UserCog, badge: 'C2' },
   { to: '/admin/cloud', label: 'Cloud Status', icon: Cloud, badge: 'E5' },
   { to: '/admin/system', label: 'System Info', icon: Server, badge: 'C10' },
   { to: '/advanced/benchmarks', label: 'Benchmarks', icon: Activity, badge: 'C11' },

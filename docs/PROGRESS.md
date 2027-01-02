@@ -85,6 +85,8 @@ Everything implementable locally in this academic prototype is complete and veri
 
 - [x] **Phase 26: Temporary public link** — `make share` serves the built website and the API from one address through a Cloudflare quick tunnel, only with the cloud database and its private passwords. Tested through a real public link. Permanent paid hosting is planned for after development; `FRONTEND_DIST_DIR` and `CLIENT_IP_HEADER` are ready for it.
 
+- [x] **Phase 27: People page (`C2`)** — `/admin/users` and `PATCH /users/{id}`: institution administrators add, edit, deactivate and reactivate their own people; the platform administrator can do so for every institution. Unapproved institutions cannot add accounts, and the platform administrator account cannot be changed there. The whole path from registering an institution to a verified document was tested in Chrome.
+
 ## Planned M.Tech Research Extensions (`R1`–`R7`)
 
 Full specification, architecture, wiring, CPU/RAM/disk budgets (≤ 1 MB file cap, ≤ \$20 / ₹2,000 budget, \$0 required), and verified IEEE/ACM/USENIX/PoPETs/IACR bibliography live in [`docs/MTECH_RESEARCH_EXTENSIONS_SPEC.md`](MTECH_RESEARCH_EXTENSIONS_SPEC.md).

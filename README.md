@@ -28,6 +28,7 @@ Crypto-agile, post-quantum secure document exchange and verification platform fo
 | Risk & Mosca Lab ($X + Y > Z$) | `/advanced/risk` | `A10` |
 | Assurance Lab (Deployment Index + 22-operator catalogue) | `/advanced/assurance` | `A11` |
 | Offline Evidence Bundle Verifier (`OFF-01`…`OFF-12`) | `/verify` | `E3` |
+| People (add, edit and deactivate accounts) | `/admin/users` | `C2` |
 | Cloud Status (D1 / R2 connection, integrity check) | `/admin/cloud` | `E5` |
 | Cryptography Glossary | `/glossary` | — |
 
@@ -78,7 +79,7 @@ Run `make cloud-setup` once, then `make cloud`. [`cloud/worker/README.md`](cloud
 
 ## Verification
 
-- **Backend tests** (`218 passed`):
+- **Backend tests** (`219 passed`):
   ```bash
   .venv/bin/pytest backend/tests -q
   ```

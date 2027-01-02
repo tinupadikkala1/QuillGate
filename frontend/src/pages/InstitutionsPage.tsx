@@ -78,6 +78,17 @@ export function InstitutionsPage() {
         </button>
       </div>
 
+      {(actionMutation.error ?? allowAllMutation.error) && (
+        <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+          {(actionMutation.error ?? allowAllMutation.error)?.message}
+        </p>
+      )}
+      {allowAllMutation.isSuccess && (
+        <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+          All approved institutions can now send documents to each other.
+        </p>
+      )}
+
       <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
