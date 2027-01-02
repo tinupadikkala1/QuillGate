@@ -36,7 +36,7 @@ from ..core.ids import new_id
 from ..db.base import Database, Stmt
 from ..deps import get_audit, get_current_user, get_db, get_registry, get_settings, get_storage, get_vault, require
 from ..services.audit_service import AuditService
-from ..services.evidence_service import anchor_from_row, build_key_evidence, get_admin_key_row
+from ..services.evidence_service import anchor_from_row, build_key_evidence, get_admin_key_row, receipt_is_valid
 from ..services.key_service import PLATFORM_INST_ID
 from ..services.key_vault import KeyVault
 from ..storage.base import ObjectStorage
@@ -120,6 +120,29 @@ async def _get_unlocked_inst_sig_key(
         except KeyLockedError:
             continue
     raise KeyLockedError([rows_sorted[0]["id"]])
+
+
+async def _get_unlocked_profile_sig_keys(
+    db: Database, vault: KeyVault, algorithms: tuple[str, ...], user: dict[str, Any]
+) -> list[tuple[str, bytes]]:
+    """The institution's newest active signing key for each algorithm, unlocked by this user."""
+    out: list[tuple[str, bytes]] = []
+    locked: list[str] = []
+    for alg in algorithms:
+        row = await db.fetch_one(
+            "SELECT id FROM keys WHERE institution_id = ? AND purpose = 'sig' AND algorithm = ? AND status = 'active' "
+            "ORDER BY created_at DESC LIMIT 1",
+            (user["institution_id"], alg),
+        )
+        if row is None:
+            raise ApiError("NO_SIGNING_KEY", f"Missing active {alg} signing key.")
+        try:
+            out.append((row["id"], vault.get_secret(user["id"], row["id"])))
+        except KeyLockedError:
+            locked.append(row["id"])
+    if locked:
+        raise KeyLockedError(locked)
+    return out
 
 
 class Base(BaseModel):
@@ -768,46 +791,31 @@ async def list_document_receipts(
     reg: AlgorithmRegistry = Depends(get_registry),
 ) -> dict[str, Any]:
     doc = await _assert_doc_access(db, doc_id, user)
-    profile_id = int(doc["profile_id"] or 1)
-    rows = await db.fetch_all(
-        "SELECT id, document_id, recipient_institution_id, signer_user_id, verdict, "
-        "payload_sha256_hex, receipt_json, signatures_json, created_at "
-        "FROM receipts WHERE document_id = ? ORDER BY created_at DESC",
-        (doc_id,),
-    )
-    items: list[dict[str, Any]] = []
-    for r in rows:
-        sigs = json.loads(r["signatures_json"])
-        sig_valid = False
-        alg: str | None = None
-        if sigs and "signature_b64u" in sigs[0] and "key_id" in sigs[0]:
-            s0 = sigs[0]
-            alg = s0.get("algorithm")
-            krow = await db.fetch_one("SELECT algorithm, public_key_b64u FROM keys WHERE id = ?", (s0["key_id"],))
-            if krow is not None:
-                sig_valid = verify_single(
-                    reg,
-                    krow["algorithm"],
-                    b64u_decode(krow["public_key_b64u"]),
-                    s0["signature_b64u"],
-                    b"receipt/v2",
-                    ctx_receipt(profile_id, doc_id, r["recipient_institution_id"]),
-                    r["receipt_json"].encode("utf-8"),
-                )
-        items.append(
-            {
-                "id": r["id"],
-                "document_id": r["document_id"],
-                "recipient_institution_id": r["recipient_institution_id"],
-                "signer_user_id": r["signer_user_id"],
-                "verdict": r["verdict"],
-                "payload_sha256_hex": r["payload_sha256_hex"],
-                "signature_algorithm": alg,
-                "signature_valid": sig_valid,
-                "created_at": r["created_at"],
-            }
-        )
+    sees_all = user["role"] == "platform_admin" or doc["sender_institution_id"] == user["institution_id"]
+    rows = await db.fetch_all("SELECT * FROM receipts WHERE document_id = ? ORDER BY created_at DESC", (doc_id,))
+    items = [
+        await _receipt_out(db, reg, doc, r)
+        for r in rows
+        if sees_all or r["recipient_institution_id"] == user["institution_id"]
+    ]
     return {"document_id": doc_id, "items": items, "total": len(items)}
+
+
+async def _receipt_out(
+    db: Database, reg: AlgorithmRegistry, doc: dict[str, Any], row: dict[str, Any]
+) -> dict[str, Any]:
+    sigs = json.loads(row["signatures_json"])
+    return {
+        "id": row["id"],
+        "document_id": row["document_id"],
+        "recipient_institution_id": row["recipient_institution_id"],
+        "signer_user_id": row["signer_user_id"],
+        "verdict": row["verdict"],
+        "payload_sha256_hex": row["payload_sha256_hex"],
+        "signature_algorithm": " + ".join(s["algorithm"] for s in sigs),
+        "signature_valid": await receipt_is_valid(db, reg, json.loads(doc["manifest_json"]), row),
+        "created_at": row["created_at"],
+    }
 
 
 class ReceiptIn(Base):
@@ -826,21 +834,10 @@ async def create_document_receipt(
 ) -> dict[str, Any]:
     doc = await _assert_doc_access(db, doc_id, user, recipient_only=True)
     existing = await db.fetch_one(
-        "SELECT id, verdict, payload_sha256_hex, signatures_json, created_at FROM receipts "
-        "WHERE document_id = ? AND recipient_institution_id = ?",
-        (doc_id, user["institution_id"]),
+        "SELECT * FROM receipts WHERE document_id = ? AND recipient_institution_id = ?", (doc_id, user["institution_id"])
     )
     if existing is not None:
-        sigs = json.loads(existing["signatures_json"])
-        alg = sigs[0].get("algorithm") if sigs else None
-        return {
-            "id": existing["id"],
-            "document_id": doc_id,
-            "verdict": existing["verdict"],
-            "signature_algorithm": alg,
-            "signature_valid": bool(sigs and "signature_b64u" in sigs[0]),
-            "created_at": existing["created_at"],
-        }
+        return await _receipt_out(db, reg, doc, existing)
     # A signed receipt is evidence, so its verdict must match the recipient's recorded outcome
     required_status = {"verified": "VERIFIED", "failed": "VERIFICATION_FAILED", "rejected": "REJECTED"}[body.verdict]
     rec = await db.fetch_one(
@@ -853,54 +850,62 @@ async def create_document_receipt(
             "INVALID_STATE",
             f"Cannot sign a '{body.verdict}' receipt: recipient status is {current}, expected {required_status}.",
         )
-    krow, sk = await _get_unlocked_inst_sig_key(db, vault, user["institution_id"], user["id"])
-    rid = new_id()
+    # Signed with every signature of the document's profile, so a receipt is as strong as the document itself
+    profile = get_profile(int(doc["profile_id"]))
+    secrets = await _get_unlocked_profile_sig_keys(db, vault, profile.sig, user)
+    last_check = await db.fetch_one(
+        "SELECT id FROM verification_results WHERE document_id = ? AND recipient_institution_id = ? "
+        "ORDER BY performed_at DESC LIMIT 1",
+        (doc_id, user["institution_id"]),
+    )
     now = utc_now_iso()
-    profile_id = int(doc["profile_id"] or 1)
-    payload_hash = doc["payload_sha256_hex"] or doc["sha256_hex"]
-    receipt_body = {
-        "v": 2,
-        "doc_id": doc_id,
+    canon = canonical_json(
+        {
+            "v": 2,
+            "doc_id": doc_id,
+            "sender_institution_id": doc["sender_institution_id"],
+            "recipient_institution_id": user["institution_id"],
+            "manifest_hash_hex": doc["manifest_hash_hex"],
+            "payload_sha256_hex": doc["payload_sha256_hex"],
+            "verdict": body.verdict,
+            "verification_id": last_check["id"] if last_check else None,
+            "profile_id": profile.id,
+            "signed_at": now,
+        }
+    )
+    comps = sign_components(reg, profile, secrets, b"receipt/v2", ctx_receipt(profile.id, doc_id, user["institution_id"]), canon)
+    row = {
+        "id": new_id(),
+        "document_id": doc_id,
         "recipient_institution_id": user["institution_id"],
+        "signer_user_id": user["id"],
         "verdict": body.verdict,
-        "payload_sha256_hex": payload_hash,
+        "payload_sha256_hex": doc["payload_sha256_hex"],
+        "receipt_json": canon.decode("utf-8"),
+        "signatures_json": json.dumps(
+            [
+                {"component_index": c.component_index, "algorithm": c.algorithm, "key_id": c.key_id, "signature_b64u": c.signature_b64u}
+                for c in comps
+            ]
+        ),
         "created_at": now,
     }
-    canon = canonical_json(receipt_body)
-    sig_b64u = sign_single(
-        reg,
-        krow["algorithm"],
-        sk,
-        b"receipt/v2",
-        ctx_receipt(profile_id, doc_id, user["institution_id"]),
-        canon,
-    )
-    sigs_json = json.dumps(
-        [{"component_index": 0, "algorithm": krow["algorithm"], "key_id": krow["id"], "signature_b64u": sig_b64u}]
-    )
     await db.execute(
         "INSERT INTO receipts (id, document_id, recipient_institution_id, signer_user_id, verdict, "
         "payload_sha256_hex, receipt_json, signatures_json, created_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (rid, doc_id, user["institution_id"], user["id"], body.verdict, payload_hash, canon.decode("utf-8"), sigs_json, now),
+        tuple(row.values()),
     )
+    out = await _receipt_out(db, reg, doc, row)
     await audit.append(
         "receipt.signed",
         actor_user_id=user["id"],
         actor_institution_id=user["institution_id"],
         entity_type="document",
         entity_id=doc_id,
-        payload={"receipt_id": rid, "verdict": body.verdict, "algorithm": krow["algorithm"]},
+        payload={"receipt_id": row["id"], "verdict": body.verdict, "algorithm": out["signature_algorithm"]},
     )
-    return {
-        "id": rid,
-        "document_id": doc_id,
-        "verdict": body.verdict,
-        "signature_algorithm": krow["algorithm"],
-        "signature_key_id": krow["id"],
-        "signature_valid": True,
-        "created_at": now,
-    }
+    return out
 
 
 # --- A4 & E4: Envelope Inspector + Chunk Explorer ---
@@ -2302,6 +2307,12 @@ async def add_recipients_post_send(
     doc = await _assert_doc_access(db, doc_id, user, sender_only=True)
     if doc["status"] != "SENT" or not doc["manifest_json"]:
         raise ApiError("INVALID_STATE", "Only SENT documents can add recipients post-send.")
+    if doc["batch_id"] is not None:  # AD-08
+        raise ApiError(
+            "BATCH_FEATURE_CONFLICT",
+            "Documents sent in a batch cannot get more recipients. Send the document to them individually.",
+            {"document_id": doc_id, "batch_id": doc["batch_id"]},
+        )
 
     sender_wrap = await db.fetch_one(
         "SELECT * FROM key_wraps WHERE document_id = ? AND recipient_institution_id = ? "

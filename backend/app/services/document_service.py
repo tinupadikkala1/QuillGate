@@ -14,6 +14,7 @@ from pqdx_core.combiners import DEFAULT_COMBINER, derive_kek_with_combiner, vali
 from pqdx_core.envelope_core import decrypt_chunks, encrypt_chunks, split_plaintext, unwrap_dek, wrap_dek
 from pqdx_core.manifest import build_manifest, manifest_bytes_and_hash
 from pqdx_core.package import build_package, parse_package
+from pqdx_core.padme import PADME_HEADER_LEN, padme_target_len
 from pqdx_core.policy_rules import Policy, policy_in_force, profile_allowed
 from pqdx_core.profiles import get_profile, is_profile_enabled
 from pqdx_core.risk import DEFAULT_MODEL, assess, check_choice
@@ -389,6 +390,11 @@ class DocumentService:
             }
             next_status = "AWAITING_APPROVAL"
 
+        # The package header is readable by the storage provider, so a padded document states only its padded size
+        est_size = int(doc["size_bytes"])
+        if padding_mode == "padme":
+            est_size = padme_target_len(PADME_HEADER_LEN + est_size)
+
         nonce_prefix_b64u = b64u_encode(os.urandom(4))
         manifest = build_manifest(
             doc_id=doc_id,
@@ -397,7 +403,7 @@ class DocumentService:
             title=doc["title"],
             filename=doc["original_filename"],
             mime_type=doc["mime_type"],
-            size_bytes=int(doc["size_bytes"]),
+            size_bytes=est_size,
             sha256_hex=doc["sha256_hex"],
             created_at=now,
             sender_institution_id=user["institution_id"],
@@ -410,14 +416,7 @@ class DocumentService:
             approval=approval_obj,
         )
         if padding_mode == "padme":
-            from pqdx_core.padme import PADME_HEADER_LEN, padme_target_len
-            padded_size = padme_target_len(PADME_HEADER_LEN + int(doc["size_bytes"]))
-            cs = int(self.settings.chunk_size_bytes)
             manifest["padding"] = "padme"
-            manifest["payload"]["chunk_count"] = max(1, (padded_size + cs - 1) // cs)
-            est_size = padded_size
-        else:
-            est_size = int(doc["size_bytes"])
         m_bytes, m_hash_hex = manifest_bytes_and_hash(manifest)
         cc = int(manifest["payload"]["chunk_count"])
         payload_bytes_est = est_size + 20 * cc

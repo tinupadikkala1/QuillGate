@@ -1,9 +1,11 @@
 """Signed directory and status material shared by every offline-verifiable export (A6, E3)."""
+import json
 from datetime import timedelta
 from typing import Any, Iterable
 
 from pqdx_core.algorithms import AlgorithmRegistry
 from pqdx_core.canonical import canonical_json
+from pqdx_core.receipts import LEGACY, VALID, check_receipt
 from pqdx_core.signing import ctx_status_list, sign_single
 
 from ..core.clock import utc_now
@@ -33,6 +35,26 @@ def anchor_from_row(row: dict[str, Any]) -> dict[str, Any]:
         "public_key_b64u": row["public_key_b64u"],
         "fingerprint_hex": row["fingerprint_hex"],
     }
+
+
+async def receipt_is_valid(db: Database, reg: AlgorithmRegistry, manifest: dict[str, Any], row: dict[str, Any]) -> bool:
+    """Re-check a stored receipt against the document it belongs to."""
+    receipt, signatures = json.loads(row["receipt_json"]), json.loads(row["signatures_json"])
+    keys: dict[str, dict[str, Any]] = {}
+    revoked_at: dict[str, str | None] = {}
+    for s in signatures:
+        key = await db.fetch_one("SELECT * FROM keys WHERE id = ?", (s["key_id"],))
+        if key is not None:
+            keys[key["id"]] = key
+        rev = await db.fetch_one(
+            "SELECT effective_at FROM revocations WHERE entity_type = 'key' AND entity_id = ?", (s["key_id"],)
+        )
+        revoked_at[s["key_id"]] = rev["effective_at"] if rev else None
+    return (
+        receipt.get("recipient_institution_id") == row["recipient_institution_id"]
+        and receipt.get("verdict") == row["verdict"]
+        and check_receipt(reg, manifest, receipt, signatures, keys, revoked_at) in (VALID, LEGACY)
+    )
 
 
 async def build_key_evidence(

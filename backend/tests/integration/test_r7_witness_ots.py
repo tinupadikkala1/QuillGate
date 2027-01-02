@@ -15,6 +15,7 @@ from app.core.errors import ApiError
 from app.main import create_app
 from app.services.ots_service import submit_digest_to_ots
 from pqdx_core.c2sp_witness import format_checkpoint_note, parse_checkpoint_note, verify_witness_transition
+from pqdx_core.merkle import consistency_proof, leaf_hash, root_from_leaf_hashes
 from scripts.bootstrap_platform import bootstrap
 from scripts.seed_demo import DEMO_PASS, seed
 
@@ -30,7 +31,10 @@ def test_r7_c2sp_checkpoint_and_fork_detection() -> None:
 
     assert verify_witness_transition(None, None, 12, r1)[0] is True
     assert verify_witness_transition(12, r1, 12, r1)[0] is True  # idempotent
-    assert verify_witness_transition(12, r1, 15, r2)[0] is True  # growth
+    assert verify_witness_transition(12, r1, 15, r2)[0] is False  # growth without a proof
+    lh = [leaf_hash(bytes([i])) for i in range(15)]
+    heads = (12, root_from_leaf_hashes(lh[:12]).hex(), 15, root_from_leaf_hashes(lh).hex())
+    assert verify_witness_transition(*heads, [p.hex() for p in consistency_proof(12, lh)])[0] is True  # proven growth
     assert verify_witness_transition(12, r1, 12, r2)[0] is False  # same-size fork!
     assert verify_witness_transition(12, r1, 10, r1)[0] is False  # rollback!
 

@@ -2,6 +2,7 @@
 from typing import Any
 
 from .canonical import b64u_decode, canonical_json, hex_decode, sha256
+from .padme import PADME_HEADER_LEN, padme_target_len
 from .profiles import get_profile
 
 ALLOWED_DOCUMENT_TYPES = frozenset(
@@ -45,6 +46,18 @@ REQUIRED_KEYS = frozenset(
 
 class ManifestInvalid(ValueError):
     """Raised when a manifest fails schema or canonical rules."""
+
+
+def size_matches(manifest: dict[str, Any], actual_size: int) -> bool:
+    """Compare a decrypted file's size with the manifest.
+
+    With Padme padding the manifest states only the padded size, so the header does not reveal the real one.
+    Manifests signed before that carry the exact size and stay valid.
+    """
+    declared = int(manifest["size_bytes"])
+    if manifest.get("padding") == "padme" and declared == padme_target_len(PADME_HEADER_LEN + actual_size):
+        return True
+    return declared == actual_size
 
 
 def compute_chunk_count(size_bytes: int, chunk_size: int) -> int:

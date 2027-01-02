@@ -94,8 +94,22 @@ async def export_document_bundle(
         "ORDER BY component_index ASC",
         (doc_id,),
     )
-    if not sig_rows:
+    batch_row = await db.fetch_one(
+        "SELECT b.header_json, b.signatures_json, p.leaf_index, p.salt_b64u, p.path_json "
+        "FROM batch_proofs p JOIN batches b ON b.id = p.batch_id WHERE p.document_id = ?",
+        (doc_id,),
+    )
+    if not sig_rows and batch_row is None:
         raise ApiError("CONFLICT", "Document has no origin signatures yet.")
+    batch = None
+    if batch_row is not None:
+        batch = {
+            "header": json.loads(batch_row["header_json"]),
+            "signatures": json.loads(batch_row["signatures_json"]),
+            "leaf_index": int(batch_row["leaf_index"]),
+            "salt_b64u": batch_row["salt_b64u"],
+            "path_hex": json.loads(batch_row["path_json"]),
+        }
 
     admin_row = await get_admin_key_row(db)
     manifest = json.loads(doc["manifest_json"])
@@ -111,10 +125,30 @@ async def export_document_bundle(
 
     cosignatures = await load_cosignatures(db, doc_id, manifest)
 
-    # Collect directory-signed entries for the sender and officer keys that signed this document
+    # The sender and the platform get every receipt, a recipient only its own
+    receipt_rows = await db.fetch_all(
+        "SELECT recipient_institution_id, receipt_json, signatures_json FROM receipts "
+        "WHERE document_id = ? ORDER BY created_at ASC",
+        (doc_id,),
+    )
+    receipts = [
+        {"receipt": json.loads(r["receipt_json"]), "signatures": json.loads(r["signatures_json"])}
+        for r in receipt_rows
+        if is_sender or is_admin or r["recipient_institution_id"] == user["institution_id"]
+    ]
+
+    # Collect directory-signed entries for every key that signed this document or a receipt
     sender_kids: list[str] = list(manifest.get("sender", {}).get("key_ids", []))
     key_wrappers, status_list = await build_key_evidence(
-        db, reg, vault, admin_row, [*sender_kids, *(c["key_id"] for c in cosignatures)]
+        db,
+        reg,
+        vault,
+        admin_row,
+        [
+            *sender_kids,
+            *(c["key_id"] for c in cosignatures),
+            *(s["key_id"] for r in receipts for s in r["signatures"]),
+        ],
     )
 
     # Attach any sealed A9 audit proofs for this document
@@ -148,6 +182,7 @@ async def export_document_bundle(
         },
         "signatures": signatures,
         "cosignatures": cosignatures,
-        "receipts": [],
+        "receipts": receipts,
+        "batch": batch,
         "audit_proofs": audit_proofs,
     }

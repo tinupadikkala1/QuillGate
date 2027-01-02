@@ -141,7 +141,10 @@ export function DocumentExtrasPanel({ docId, myRole }: Props) {
             )}
             {receiptsQ.data?.items.map((r) => (
               <div key={r.id} className="flex items-center justify-between rounded bg-slate-50 px-2.5 py-1.5">
-                <StatusChip tone={r.verdict === 'verified' ? 'green' : 'amber'} label={r.verdict} />
+                <StatusChip
+                  tone={!r.signature_valid ? 'red' : r.verdict === 'verified' ? 'green' : 'amber'}
+                  label={r.signature_valid ? r.verdict : 'signature invalid'}
+                />
                 <span className="font-mono text-[10px] text-slate-500">{r.created_at.slice(0, 10)}</span>
               </div>
             ))}

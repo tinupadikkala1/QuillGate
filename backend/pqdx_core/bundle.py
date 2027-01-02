@@ -7,8 +7,9 @@ from .batch import verify_batch_inclusion
 from .canonical import b64u_decode, canonical_json, hex_decode, sha256
 from .cosign import VerifiedCosig, evaluate_threshold
 from .evidence import validate_chain
-from .manifest import validate_manifest
+from .manifest import size_matches, validate_manifest
 from .profiles import PROFILES, get_profile
+from .receipts import LEGACY, VALID, check_receipt
 from .redaction import verify_revealed_entries
 from .signing import (
     SigComponent,
@@ -234,6 +235,10 @@ def verify_offline_bundle(
             k4_ok = False
             k4_detail = f"Sender key {kid} missing or algorithm mismatch."
             break
+        if entry["purpose"] != "sig" or entry["institution_id"] != manifest["sender"]["institution_id"]:
+            k4_ok = False
+            k4_detail = f"Key {kid} is not a signing key of the sender named in the manifest."
+            break
         if not (entry["valid_from"] <= sent_at <= entry["valid_until"]):
             k4_ok = False
             k4_detail = f"Sender key {kid} outside validity window at send time."
@@ -264,7 +269,12 @@ def verify_offline_bundle(
                 ctx_batch_header(profile_id, policy_ver, bh["batch_id"]),
                 canonical_json(bh),
             )
-            inc_ok = verify_batch_inclusion(
+            bound = (
+                bh["batch_id"] == manifest["batch"]["batch_id"]
+                and bh["profile_id"] == profile_id
+                and bh["issuer_institution_id"] == manifest["sender"]["institution_id"]
+            )
+            inc_ok = bound and verify_batch_inclusion(
                 m_bytes,
                 bp["salt_b64u"],
                 int(bp["leaf_index"]),
@@ -371,35 +381,24 @@ def verify_offline_bundle(
     if not receipts:
         checks.append(CheckResult("OFF-07", "receipts", "fail" if require_receipt else "skipped", "No receipts bundled."))
     else:
-        r_ok = True
-        for rec_item in receipts:
-            r_obj = rec_item["receipt"]
-            r_sigs = [
-                SigComponent(int(s["component_index"]), s["algorithm"], s["key_id"], s["signature_b64u"])
-                for s in rec_item["signatures"]
-            ]
-            try:
-                r_prof = get_profile(int(r_obj["profile_id"]))
-                r_pks = [(c.key_id, b64u_decode(keys_map[c.key_id]["public_key_b64u"])) for c in r_sigs]
-                from .signing import ctx_receipt
-
-                ok, _ = verify_components(
-                    registry,
-                    r_prof,
-                    r_pks,
-                    r_sigs,
-                    b"receipt/v2",
-                    ctx_receipt(r_prof.id, doc_id, r_obj["recipient_institution_id"]),
-                    canonical_json(r_obj),
-                )
-                if not ok:
-                    r_ok = False
-            except Exception:
-                r_ok = False
-        st = "pass" if r_ok else ("fail" if require_receipt else "warn")
-        checks.append(
-            CheckResult("OFF-07", "receipts", st, f"{len(receipts)} receipt(s) checked ({'valid' if r_ok else 'invalid'}).")
-        )
+        listed = {r["institution_id"] for r in manifest["recipients"]}
+        revoked_at = {kid: k.get("revoked_effective_at") for kid, k in status_by_key.items()}
+        good, notes = 0, []
+        for item in receipts:
+            body = item.get("receipt", {})
+            outcome = check_receipt(registry, manifest, body, item.get("signatures", []), keys_map, revoked_at)
+            who = str(body.get("recipient_institution_id"))[:8]
+            if outcome == VALID and body["recipient_institution_id"] in listed:
+                good += 1
+                notes.append(f"{who}: {body['verdict']}")
+            elif outcome == VALID:
+                notes.append(f"{who}: {body['verdict']}, but not in the signed recipient list (added after sending)")
+            elif outcome == LEGACY:
+                notes.append(f"{who}: {body['verdict']}, older receipt with a single signature")
+            else:
+                notes.append(f"{who}: {outcome}")
+        st = "pass" if good == len(receipts) else ("fail" if require_receipt else "warn")
+        checks.append(CheckResult("OFF-07", "receipts", st, f"{good} of {len(receipts)} receipt(s) fully valid. {'; '.join(notes)}."))
 
     # OFF-08: transparency
     tlog = bundle.get("tlog")
@@ -451,7 +450,7 @@ def verify_offline_bundle(
     if file_bytes is None:
         checks.append(CheckResult("OFF-09", "document_hash", "skipped", "Supply --file to check the contents."))
     else:
-        ok = sha256(file_bytes).hex() == manifest["sha256_hex"] and len(file_bytes) == int(manifest["size_bytes"])
+        ok = sha256(file_bytes).hex() == manifest["sha256_hex"] and size_matches(manifest, len(file_bytes))
         checks.append(
             CheckResult(
                 "OFF-09",

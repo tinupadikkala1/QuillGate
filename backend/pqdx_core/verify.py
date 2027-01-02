@@ -11,7 +11,7 @@ from .cosign import VerifiedCosig, evaluate_threshold
 from .combiners import DEFAULT_COMBINER, derive_kek_with_combiner
 from .envelope_core import decrypt_chunks, unwrap_dek
 from .evidence import validate_chain
-from .manifest import manifest_bytes_and_hash
+from .manifest import manifest_bytes_and_hash, size_matches
 from .package import PackageInvalid, parse_package
 from .policy_rules import Policy, PolicyError, policy_in_force, profile_allowed
 from .profiles import get_profile
@@ -585,7 +585,7 @@ def verify_package(registry: AlgorithmRegistry, ctx: VerifyContext) -> VerifyRep
         checks.append(CheckResult("CHK-10", CHECK_NAMES["CHK-10"], "skipped", "Skipped because decryption failed."))
     else:
         actual_hash = sha256(plaintext).hex()
-        if actual_hash == manifest["sha256_hex"] and len(plaintext) == int(manifest["size_bytes"]):
+        if actual_hash == manifest["sha256_hex"] and size_matches(manifest, len(plaintext)):
             checks.append(CheckResult("CHK-10", CHECK_NAMES["CHK-10"], "pass", "Plaintext SHA-256 and size match manifest."))
         else:
             checks.append(CheckResult("CHK-10", CHECK_NAMES["CHK-10"], "fail", "Plaintext SHA-256 or size does not match manifest."))

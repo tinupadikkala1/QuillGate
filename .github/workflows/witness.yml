@@ -28,24 +28,7 @@ jobs:
             echo "QUILLGATE_CHECKPOINT_URL not configured; skipping."
             exit 0
           fi
-          mkdir -p witness_log
-          curl -fsSL "$CHECKPOINT_URL" -o witness_log/latest.note
-          python3 - <<'PY'
-          from pathlib import Path
-          import json
-          note_path = Path("witness_log/latest.note")
-          prev_path = Path("witness_log/state.json")
-          raw = json.loads(note_path.read_text(encoding="utf-8"))
-          new_size = int(raw["tree_size"])
-          new_root = str(raw["root_hex"])
-          if prev_path.exists():
-              prev = json.loads(prev_path.read_text(encoding="utf-8"))
-              if new_size < int(prev["tree_size"]):
-                  raise SystemExit("ABORT: rollback detected!")
-              if new_size == int(prev["tree_size"]) and new_root != prev["root_hex"]:
-                  raise SystemExit("ABORT: split-view fork detected!")
-          prev_path.write_text(json.dumps({"tree_size": new_size, "root_hex": new_root}, indent=2) + "\n")
-          PY
+          python3 scripts/witness_checkpoint.py --dir witness_log
           git config user.name "quillgate-witness-bot"
           git config user.email "witness@users.noreply.github.com"
           git add witness_log/

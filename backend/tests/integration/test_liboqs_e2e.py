@@ -172,7 +172,7 @@ async def test_live_liboqs_pqc_full_lifecycle(tmp_path: Path) -> None:
             assert ap.status_code == 201 and ap.json()["signature_algorithm"] == "ML-DSA-65" and ap.json()["signature_valid"] is True
 
             rec = await client.post(f"/api/v1/documents/{hybrid_doc_id}/receipts", headers=hb, json={"verdict": "verified"})
-            assert rec.status_code == 201 and rec.json()["signature_algorithm"] == "ML-DSA-65" and rec.json()["signature_valid"] is True
+            assert rec.status_code == 201 and rec.json()["signature_algorithm"] == "ECDSA-P256 + ML-DSA-65" and rec.json()["signature_valid"] is True
 
             add = await client.post(f"/api/v1/documents/{hybrid_doc_id}/addenda", headers=ha, json={"action": "add", "note": "Archival copy"})
             assert add.status_code == 201 and add.json()["signature_algorithm"] == "ML-DSA-65" and add.json()["signature_valid"] is True

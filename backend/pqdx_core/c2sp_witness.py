@@ -11,6 +11,7 @@ import base64
 from dataclasses import dataclass
 
 from .canonical import hex_decode
+from .tlog import check_consistency_proof
 
 
 @dataclass(frozen=True)
@@ -59,8 +60,9 @@ def verify_witness_transition(
     prev_root_hex: str | None,
     new_size: int,
     new_root_hex: str,
+    consistency_path_hex: list[str] | None = None,
 ) -> tuple[bool, str]:
-    """Enforce witness non-equivocation and monotonicity (no rollback, no same-size fork)."""
+    """Accept a new head only if the log did not shrink, fork, or rewrite what was seen before."""
     if new_size < 0:
         return False, "negative_tree_size"
     if prev_size is None or prev_root_hex is None:
@@ -71,4 +73,8 @@ def verify_witness_transition(
         if new_root_hex.lower() != prev_root_hex.lower():
             return False, "split_view_fork_detected"
         return True, "idempotent_same_head"
-    return True, "advanced_tree_size"
+    if prev_size > 0 and not check_consistency_proof(
+        prev_size, new_size, prev_root_hex.lower(), new_root_hex.lower(), consistency_path_hex or []
+    ):
+        return False, "not_an_extension_of_previous_head"
+    return True, "append_only_verified"

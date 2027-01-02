@@ -462,7 +462,13 @@ async def add_c2sp_checkpoint(
     )
     prev_size = int(json.loads(prev["meta_json"])["tree_size"]) if prev else None
     prev_root = str(prev["digest_hex"]) if prev else None
-    ok, reason = verify_witness_transition(prev_size, prev_root, parsed.tree_size, parsed.root_hex)
+    rows = await db.fetch_all("SELECT leaf_hash_hex FROM tlog_entries ORDER BY seq ASC LIMIT ?", (parsed.tree_size,))
+    lh = [hex_decode(r["leaf_hash_hex"], 32) for r in rows]
+    grew = prev_size is not None and 0 < prev_size < parsed.tree_size == len(lh)
+    path = [p.hex() for p in consistency_proof(prev_size, lh)] if grew and prev_size else []
+    ok, reason = verify_witness_transition(prev_size, prev_root, parsed.tree_size, parsed.root_hex, path)
+    if ok and (len(lh) != parsed.tree_size or root_from_leaf_hashes(lh).hex() != parsed.root_hex):
+        ok, reason = False, "root_not_from_this_log"
     if not ok:
         raise ApiError("TLOG_FORK_DETECTED", f"Witness rejected checkpoint: {reason}", {"reason": reason})
 
